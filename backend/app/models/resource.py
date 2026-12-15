@@ -1,0 +1,39 @@
+"""Learning resource ORM model."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from sqlalchemy import Boolean, ForeignKey, String, Text, text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.database import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from app.models.roadmap import RoadmapStep
+    from app.models.skill import Skill
+
+
+class LearningResource(TimestampMixin, Base):
+    __tablename__ = "learning_resources"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    skill_id: Mapped[int | None] = mapped_column(
+        ForeignKey("skills.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    roadmap_step_id: Mapped[int | None] = mapped_column(
+        ForeignKey("roadmap_steps.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    url: Mapped[str] = mapped_column(String(1000), nullable=False)
+    resource_type: Mapped[str] = mapped_column(
+        String(50), default="article", server_default=text("'article'"), index=True, nullable=False
+    )
+    difficulty: Mapped[str] = mapped_column(
+        String(30), default="beginner", server_default=text("'beginner'"), index=True, nullable=False
+    )
+    provider: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    is_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    skill: Mapped["Skill | None"] = relationship(back_populates="resources")
+    roadmap_step: Mapped["RoadmapStep | None"] = relationship(back_populates="resources")

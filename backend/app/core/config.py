@@ -1,0 +1,137 @@
+"""Application configuration and environment variable management."""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+ENV_FILE_PATH = BACKEND_DIR / ".env"
+
+LOCAL_DB_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _preferred_postgres_scheme() -> str:
+    """Select an installed synchronous PostgreSQL SQLAlchemy driver scheme."""
+    if importlib.util.find_spec("psycopg2") is not None:
+        return "postgresql+psycopg2"
+    if importlib.util.find_spec("psycopg") is not None:
+        return "postgresql+psycopg"
+    return "postgresql+psycopg2"
+
+
+def normalize_database_url(raw_url: str, default_ssl_mode: str = "require") -> str:
+    """Normalize PostgreSQL URLs for SQLAlchemy without altering encoded credentials or query params."""
+    url = raw_url.strip()
+    if not url:
+        raise ValueError("DATABASE_URL must not be empty.")
+
+    if url.startswith("sqlite"):
+        return url
+
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    preferred_scheme = _preferred_postgres_scheme()
+
+    if scheme in {"postgres", "postgresql"}:
+        scheme = preferred_scheme
+    elif scheme == "postgresql+psycopg" and importlib.util.find_spec("psycopg") is None:
+        scheme = preferred_scheme
+    elif scheme == "postgresql+psycopg2" and importlib.util.find_spec("psycopg2") is None:
+        scheme = preferred_scheme
+
+    query_pairs = parse_qsl(parts.query, keep_blank_values=True)
+    query_keys = {k.lower() for k, _ in query_pairs}
+
+    host = (parts.hostname or "").lower()
+    is_remote_postgres = scheme.startswith("postgresql") and host and host not in LOCAL_DB_HOSTS
+    if is_remote_postgres and default_ssl_mode and "sslmode" not in query_keys:
+        query_pairs.append(("sslmode", default_ssl_mode))
+
+    normalized_query = urlencode(query_pairs)
+    return urlunsplit((scheme, parts.netloc, parts.path, normalized_query, parts.fragment))
+
+
+def mask_database_url(raw_url: str) -> str:
+    """Return a log-safe database URL with credentials redacted."""
+    try:
+        parts = urlsplit(raw_url)
+    except ValueError:
+        return "<invalid-database-url>"
+    if not parts.netloc or "@" not in parts.netloc:
+        return raw_url
+    userinfo, hostinfo = parts.netloc.rsplit("@", 1)
+    user = userinfo.split(":", 1)[0] if ":" in userinfo else userinfo
+    safe_netloc = f"{user}:***@{hostinfo}" if user else f"***@{hostinfo}"
+    return urlunsplit((parts.scheme, safe_netloc, parts.path, parts.query, parts.fragment))
+
+
+class Settings(BaseSettings):
+    """Centralized environment-driven settings for CareerPilot."""
+
+    APP_NAME: str = "CareerPilot API"
+    APP_VERSION: str = "1.0.0"
+    APP_ENV: str = Field(default="development")
+    DEBUG: bool = False
+    LOG_LEVEL: str = "INFO"
+
+    DATABASE_URL: str
+    DB_POOL_SIZE: int = Field(default=5, ge=1, le=50)
+    DB_MAX_OVERFLOW: int = Field(default=10, ge=0, le=100)
+    DB_POOL_TIMEOUT: int = Field(default=30, ge=1, le=120)
+    DB_POOL_RECYCLE: int = Field(default=1800, ge=60, le=7200)
+    DB_SSL_MODE: str = "require"
+
+    SECRET_KEY: str = Field(default="change-this-development-secret", min_length=16)
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=60, ge=5, le=10080)
+
+    CORS_ORIGINS: str = "http://localhost:3000,http://localhost:5173"
+
+    OPENAI_API_KEY: str | None = None
+    LLM_MODEL: str = "gpt-4o-mini"
+
+    LANGSMITH_TRACING: bool = False
+    LANGSMITH_API_KEY: str | None = None
+    LANGSMITH_PROJECT: str = "careerpilot-dev"
+    LANGSMITH_ENDPOINT: str = "https://api.smith.langchain.com"
+
+    MCP_SERVER_NAME: str = "careerpilot-mcp"
+    MCP_TIMEOUT_SECONDS: int = Field(default=30, ge=1, le=300)
+
+    model_config = SettingsConfigDict(
+        env_file=str(ENV_FILE_PATH) if ENV_FILE_PATH.exists() else ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    @property
+    def normalized_database_url(self) -> str:
+        """Database URL normalized for the installed SQLAlchemy PostgreSQL driver."""
+        return normalize_database_url(self.DATABASE_URL, default_ssl_mode=self.DB_SSL_MODE)
+
+    @property
+    def masked_database_url(self) -> str:
+        """Safe representation of DATABASE_URL for diagnostics and logs."""
+        return mask_database_url(self.normalized_database_url)
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """Parse CORS_ORIGINS from JSON list or comma-separated origins."""
+        raw = self.CORS_ORIGINS.strip()
+        if not raw:
+            return []
+        if raw.startswith("["):
+            parsed = json.loads(raw)
+            return [str(origin).strip() for origin in parsed if str(origin).strip()]
+        return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+    @property
+    def is_production(self) -> bool:
+        return self.APP_ENV.strip().lower() == "production"
+
+
+settings = Settings()
