@@ -11,7 +11,9 @@ from app.agents.llm_client import invoke_structured_llm
 from app.agents.student_context import ensure_catalog_seeded, safe_json_loads, upsert_career_goal
 from app.models.coding import CodingQuestion
 from app.models.module2 import ExamCatalog, ExamPrepPlan
-from app.models.user import User
+from app.models.user import StudentProfile, User
+from app.services.branch_exam_resource_seed import resolve_branch_gate_codes
+from app.services.career_recommendation_seed import normalize_branch_code
 from app.services.coding_seed import seed_coding_questions
 
 
@@ -20,11 +22,29 @@ class _LLMExamPlan(BaseModel):
     topic_wise_plan: list[dict[str, Any]] = Field(min_length=3, max_length=8)
 
 
-def serialize_exam(exam: ExamCatalog) -> dict[str, Any]:
+def serialize_exam(exam: ExamCatalog, *, student_branch: str | None = None, preferred_gate_codes: list[str] | None = None) -> dict[str, Any]:
+    branches = safe_json_loads(getattr(exam, "relevant_branches_json", "[]"), [])
+    exam_code = getattr(exam, "exam_code", None)
+    preferred_codes = preferred_gate_codes or []
+    is_rec = False
+    rel_score = 1
+    if student_branch:
+        if exam_code and exam_code in preferred_codes:
+            is_rec = True
+            rel_score = 5 if preferred_codes and exam_code == preferred_codes[0] else 4
+        elif student_branch in branches:
+            is_rec = True
+            rel_score = 4 if getattr(exam, "is_branch_specific", False) else 3
     return {
         "id": exam.id,
         "name": exam.name,
         "category": exam.category,
+        "exam_code": exam_code,
+        "relevant_branches": branches,
+        "is_branch_specific": bool(getattr(exam, "is_branch_specific", False)),
+        "resources": safe_json_loads(getattr(exam, "resources_json", "[]"), []),
+        "is_recommended": is_rec,
+        "branch_relevance": rel_score,
         "description": exam.description,
         "sections": safe_json_loads(exam.sections_json, []),
         "syllabus": safe_json_loads(exam.syllabus_json, {}),
@@ -37,6 +57,8 @@ def resolve_exam(
     *,
     exam_id: int | None = None,
     exam_name: str | None = None,
+    student_branch: str | None = None,
+    raw_department: str | None = None,
 ) -> ExamCatalog:
     ensure_catalog_seeded(db)
     if exam_id is not None:
@@ -46,9 +68,26 @@ def resolve_exam(
     all_exams = db.query(ExamCatalog).order_by(ExamCatalog.id.asc()).all()
     if exam_name and exam_name.strip():
         lowered = exam_name.strip().lower()
+        # Exact name or exact exam_code match first
         for ex in all_exams:
-            if ex.name.lower() == lowered or lowered in ex.name.lower():
+            if ex.name.lower() == lowered or (ex.exam_code and ex.exam_code.lower() == lowered):
                 return ex
+        # If querying generic "GATE", prefer the student's registered branch GATE paper
+        if lowered == "gate" and (student_branch or raw_department):
+            gate_codes = resolve_branch_gate_codes(raw_department or student_branch)
+            for code in gate_codes:
+                match = next((ex for ex in all_exams if ex.exam_code == code), None)
+                if match:
+                    return match
+        for ex in all_exams:
+            if lowered in ex.name.lower():
+                return ex
+    if student_branch or raw_department:
+        gate_codes = resolve_branch_gate_codes(raw_department or student_branch)
+        for code in gate_codes:
+            match = next((ex for ex in all_exams if ex.exam_code == code), None)
+            if match:
+                return match
     return all_exams[0]
 
 
@@ -129,7 +168,135 @@ _EXAM_SAMPLE_BANK: dict[str, list[dict[str, Any]]] = {
             "explanation": "Once 3 of 4 circular seats are fixed, the remaining seat is uniquely determined.",
         },
     ],
+    "EC": [
+        {
+            "section": "Networks, Signals & Systems",
+            "question": "For a continuous-time LTI system to be BIBO stable, the region of convergence (ROC) of its Laplace transform H(s) must:",
+            "options": [
+                "Include the entire left half-plane",
+                "Include the jω (imaginary) axis",
+                "Exclude the origin only",
+                "Lie strictly in the right half-plane",
+            ],
+            "correct_answer": "Include the jω (imaginary) axis",
+            "explanation": "Absolute integrability of h(t) holds if and only if the ROC of H(s) includes s = jω.",
+        },
+        {
+            "section": "Digital Circuits",
+            "question": "How many minimum 2-input NAND gates are required to implement a 2-input XOR gate?",
+            "options": ["3", "4", "5", "6"],
+            "correct_answer": "4",
+            "explanation": "A standard minimal NAND realization of A XOR B uses 4 two-input NAND gates.",
+        },
+    ],
+    "EE": [
+        {
+            "section": "Electrical Machines",
+            "question": "In an ideal single-phase transformer, maximum efficiency occurs at the load current where:",
+            "options": [
+                "Core loss equals twice the copper loss",
+                "Variable copper loss equals constant core (iron) loss",
+                "Power factor is zero",
+                "Secondary turns equal primary turns",
+            ],
+            "correct_answer": "Variable copper loss equals constant core (iron) loss",
+            "explanation": "Differentiating efficiency wrt load current yields I^2*R_eq = P_core at maximum efficiency.",
+        },
+        {
+            "section": "Power Systems",
+            "question": "Which relay characteristic is commonly preferred for long EHV transmission line distance protection against power swings?",
+            "options": ["Reactance relay", "Mho relay", "Overcurrent relay", "Differential thermal relay"],
+            "correct_answer": "Mho relay",
+            "explanation": "Mho relays are directional and inherently less affected by power swings on long EHV lines.",
+        },
+    ],
+    "ME": [
+        {
+            "section": "Fluid Mechanics & Thermal Sciences",
+            "question": "Which thermodynamic cycle consists of two reversible isothermal processes and two reversible adiabatic (isentropic) processes?",
+            "options": ["Otto cycle", "Rankine cycle", "Carnot cycle", "Brayton cycle"],
+            "correct_answer": "Carnot cycle",
+            "explanation": "The idealized Carnot heat engine operates between two isotherms and two isentropes.",
+        },
+        {
+            "section": "Applied Mechanics & Design",
+            "question": "For a circular solid shaft of diameter d subjected solely to torque T, the maximum shear stress varies inversely with:",
+            "options": ["d", "d^2", "d^3", "d^4"],
+            "correct_answer": "d^3",
+            "explanation": "tau_max = 16*T / (pi * d^3).",
+        },
+    ],
+    "CE": [
+        {
+            "section": "Structural Engineering",
+            "question": "At a point in a loaded beam where shear force changes sign (passes through zero), the bending moment is:",
+            "options": ["Always zero", "At a local extremum (maximum or minimum)", "Undefined", "Equal to reaction"],
+            "correct_answer": "At a local extremum (maximum or minimum)",
+            "explanation": "Since dM/dx = V, V = 0 marks a stationary point (local max/min) of bending moment M.",
+        },
+        {
+            "section": "Geotechnical Engineering",
+            "question": "Terzaghi's one-dimensional consolidation theory primarily estimates:",
+            "options": [
+                "Ultimate pile skin friction",
+                "Time rate and magnitude of primary settlement in saturated clay",
+                "Asphalt binder viscosity",
+                "Open-channel hydraulic jump length",
+            ],
+            "correct_answer": "Time rate and magnitude of primary settlement in saturated clay",
+            "explanation": "1D consolidation relates excess pore water dissipation to time-dependent clay settlement.",
+        },
+    ],
+    "DA": [
+        {
+            "section": "Machine Learning",
+            "question": "Which regularization penalty encourages exact sparsity (many zero weights) in linear models?",
+            "options": ["L2 (Ridge)", "L1 (Lasso)", "Min-Max scaling", "Dropout only at test time"],
+            "correct_answer": "L1 (Lasso)",
+            "explanation": "The L1 norm constraint corners intersect axes cleanly, driving irrelevant weights to zero.",
+        },
+        {
+            "section": "Probability, Statistics & Linear Algebra",
+            "question": "What is the rank of an n x n invertible matrix?",
+            "options": ["0", "1", "n - 1", "n"],
+            "correct_answer": "n",
+            "explanation": "Invertible square matrices have full rank equal to their dimension n.",
+        },
+    ],
 }
+
+
+def _questions_for_exam(exam: ExamCatalog, exam_data: dict[str, Any]) -> list[dict[str, Any]]:
+    code = getattr(exam, "exam_code", None)
+    if exam.name in _EXAM_SAMPLE_BANK:
+        return _EXAM_SAMPLE_BANK[exam.name]
+    if code and code in _EXAM_SAMPLE_BANK:
+        return _EXAM_SAMPLE_BANK[code]
+    if code and code.endswith("-TECH"):
+        base_code = code.split("-")[0][:2]
+        if base_code in _EXAM_SAMPLE_BANK:
+            return _EXAM_SAMPLE_BANK[base_code]
+
+    # Branch-specific fallback generated strictly from the selected paper's own syllabus sections (never CSE fallback)
+    generated: list[dict[str, Any]] = []
+    syllabus = exam_data.get("syllabus") or {}
+    for sec, topics in list(syllabus.items())[:2]:
+        topic_preview = ", ".join(topics[:2]) if topics else sec
+        generated.append(
+            {
+                "section": sec,
+                "question": f"Which study strategy best targets high weightage in {exam.name} ({sec})?",
+                "options": [
+                    f"Concept mastery and previous-paper drills on {topic_preview}",
+                    "Skipping core formulas and memorizing unrelated subjects",
+                    "Ignoring General Aptitude (15% of GATE marks)",
+                    "Studying without timed mock sets",
+                ],
+                "correct_answer": f"Concept mastery and previous-paper drills on {topic_preview}",
+                "explanation": f"Focused problem solving on {topic_preview} aligns directly with {sec} in {exam.name}.",
+            }
+        )
+    return generated or _EXAM_SAMPLE_BANK["Campus Placement Preparation"]
 
 
 def run_exam_preparation_agent(
@@ -143,8 +310,19 @@ def run_exam_preparation_agent(
     hours_per_day: int = 2,
 ) -> dict[str, Any]:
     """Build and store a topic-wise exam prep plan without fabricating official exam patterns."""
-    exam = resolve_exam(db, exam_id=exam_id, exam_name=exam_name)
-    exam_data = serialize_exam(exam)
+    profile = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
+    raw_dept = profile.department if profile else None
+    norm_branch = normalize_branch_code(raw_dept)
+    preferred_codes = resolve_branch_gate_codes(raw_dept or norm_branch)
+
+    exam = resolve_exam(
+        db,
+        exam_id=exam_id,
+        exam_name=exam_name,
+        student_branch=norm_branch,
+        raw_department=raw_dept,
+    )
+    exam_data = serialize_exam(exam, student_branch=norm_branch, preferred_gate_codes=preferred_codes)
     upsert_career_goal(
         db,
         user,
@@ -205,7 +383,7 @@ def run_exam_preparation_agent(
             f"{exam.official_notice}"
         )
 
-    questions = _EXAM_SAMPLE_BANK.get(exam.name, _EXAM_SAMPLE_BANK["Campus Placement Preparation"])
+    questions = _questions_for_exam(exam, exam_data)
 
     plan_row = ExamPrepPlan(
         user_id=user.id,
@@ -217,15 +395,19 @@ def run_exam_preparation_agent(
     db.add(plan_row)
     db.commit()
 
-    if db.query(CodingQuestion.id).first() is None:
-        seed_coding_questions(db)
-    coding_rows = (
-        db.query(CodingQuestion)
-        .filter(CodingQuestion.is_published.is_(True))
-        .order_by(CodingQuestion.id.asc())
-        .limit(3)
-        .all()
-    )
+    # Only attach software coding IDE drills to exams where programming / DSA is part of the syllabus
+    coding_relevant = getattr(exam, "exam_code", None) in {"PLACEMENT", "CS", "DA", "ECE-TECH", None}
+    coding_rows = []
+    if coding_relevant:
+        if db.query(CodingQuestion.id).first() is None:
+            seed_coding_questions(db)
+        coding_rows = (
+            db.query(CodingQuestion)
+            .filter(CodingQuestion.is_published.is_(True))
+            .order_by(CodingQuestion.id.asc())
+            .limit(3)
+            .all()
+        )
 
     return {
         "exam": exam_data,

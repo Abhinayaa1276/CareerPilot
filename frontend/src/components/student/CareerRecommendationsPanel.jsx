@@ -17,6 +17,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { careerRecommendationsApi, module2Api } from "../../services/api";
+import { SearchFilterInput } from "../SearchFilterInput";
 
 const STATUS_STYLE = {
   completed: "border-emerald-200 bg-emerald-50 text-emerald-700",
@@ -57,6 +58,7 @@ export function CareerRecommendationsPanel({
   const [comparing, setComparing] = useState(false);
   const [actingRoleKey, setActingRoleKey] = useState("");
   const [updatingSkill, setUpdatingSkill] = useState("");
+  const [skillChecklistSearch, setSkillChecklistSearch] = useState("");
 
   const fetchRecommendations = useCallback(
     async (opts = {}) => {
@@ -583,15 +585,23 @@ export function CareerRecommendationsPanel({
                 Update any skill&apos;s status (`Completed`, `Learning`, `Not Started`) as you progress — skill gaps and readiness update automatically.
               </p>
             </div>
-            {selectedRoleDetail && (
-              <button
-                type="button"
-                onClick={() => setSelectedRoleDetail(null)}
-                className="text-xs font-semibold text-royal-600 hover:underline self-start"
-              >
-                Reset to Active Target Role
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <SearchFilterInput
+                value={skillChecklistSearch}
+                onChange={setSkillChecklistSearch}
+                placeholder="Search required skills..."
+                className="sm:w-52"
+              />
+              {selectedRoleDetail && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedRoleDetail(null)}
+                  className="text-xs font-semibold text-royal-600 hover:underline"
+                >
+                  Reset to Target Role
+                </button>
+              )}
+            </div>
           </div>
 
           {loadingRoleDetail ? (
@@ -600,7 +610,21 @@ export function CareerRecommendationsPanel({
             </div>
           ) : (
             <div className="space-y-4">
-              {activeRoleBreakdown.map((group) => (
+              {activeRoleBreakdown
+                .map((group) => {
+                  const q = skillChecklistSearch.trim().toLowerCase();
+                  if (!q) return group;
+                  const filteredSkills = group.skills.filter(
+                    (s) =>
+                      s.skill_name.toLowerCase().includes(q) ||
+                      group.group_name.toLowerCase().includes(q) ||
+                      s.status.toLowerCase().includes(q)
+                  );
+                  if (filteredSkills.length === 0) return null;
+                  return { ...group, skills: filteredSkills };
+                })
+                .filter(Boolean)
+                .map((group) => (
                 <div key={group.group_name} className="rounded-xl border border-slate-200 overflow-hidden">
                   <div className="bg-slate-50 px-4 py-2 border-b border-slate-200 flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wider text-navy-900">

@@ -15,6 +15,7 @@ import {
   User,
 } from "lucide-react";
 import { chatbotApi } from "../../services/api";
+import { SearchFilterInput } from "../SearchFilterInput";
 
 const CHAT_MODES = [
   { id: "auto", label: "Auto Assistant" },
@@ -223,6 +224,7 @@ export function AdvancedChatbotPanel({ studentName }) {
   const [lastFailedText, setLastFailedText] = useState("");
   const [copiedId, setCopiedId] = useState(null);
 
+  const [historySearch, setHistorySearch] = useState("");
   const bottomRef = useRef(null);
 
   const refreshConversations = useCallback(async () => {
@@ -379,24 +381,38 @@ export function AdvancedChatbotPanel({ studentName }) {
       {/* Conversation History Sidebar */}
       {historyOpen && (
         <aside className="w-full lg:w-72 border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-50/80 flex flex-col max-h-60 lg:max-h-none">
-          <div className="p-3.5 border-b border-slate-200 flex items-center gap-2">
+          <div className="p-3.5 border-b border-slate-200 space-y-2">
             <button
               type="button"
               onClick={handleNewChat}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-royal-600 to-navy-800 px-3 py-2 text-xs font-semibold text-white shadow-soft hover:shadow-glow"
+              className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-royal-600 to-navy-800 px-3 py-2 text-xs font-semibold text-white shadow-soft hover:shadow-glow"
             >
               <MessageSquarePlus className="h-4 w-4" />
               New Chat
             </button>
+            <SearchFilterInput
+              value={historySearch}
+              onChange={setHistorySearch}
+              placeholder="Search chats..."
+            />
           </div>
 
           <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
-            {conversations.length === 0 ? (
-              <p className="px-2 py-4 text-center text-xs text-slate-500">
-                No previous conversations yet.
-              </p>
-            ) : (
-              conversations.map((conv) => {
+            {(() => {
+              const q = historySearch.trim().toLowerCase();
+              const visibleConvs = conversations.filter(
+                (conv) => !q || (conv.title || "").toLowerCase().includes(q)
+              );
+              if (visibleConvs.length === 0) {
+                return (
+                  <p className="px-2 py-4 text-center text-xs text-slate-500">
+                    {conversations.length === 0
+                      ? "No previous conversations yet."
+                      : "No conversations match your search."}
+                  </p>
+                );
+              }
+              return visibleConvs.map((conv) => {
                 const active = activeConvId === conv.id;
                 return (
                   <div
@@ -424,8 +440,8 @@ export function AdvancedChatbotPanel({ studentName }) {
                     </button>
                   </div>
                 );
-              })
-            )}
+              });
+            })()}
           </div>
         </aside>
       )}

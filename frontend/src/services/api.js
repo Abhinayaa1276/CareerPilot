@@ -128,6 +128,8 @@ export const authApi = {
   resetPassword: (payload) =>
     requestApi("/auth/reset-password", { method: "POST", body: payload, includeAuth: false }),
   me: (token) => requestApi("/auth/me", { token }),
+  changePassword: (payload) =>
+    requestApi("/auth/change-password", { method: "POST", body: payload }),
   logout: (token) => requestApi("/auth/logout", { method: "POST", token }),
 };
 
@@ -179,13 +181,28 @@ export const module2Api = {
       params: typeof options === "string" ? { category: options } : options,
     }),
   getJob: (jobId) => requestApi(`/jobs/${jobId}`),
+  getJobPrepRoles: (params = {}) =>
+    requestApi("/job-preparation/roles", { params }),
+  getJobPrepResources: (params = {}) =>
+    requestApi("/job-preparation/resources", { params }),
   prepareJob: (payload) =>
     requestApi("/jobs/prepare", { method: "POST", body: payload }),
   listExams: () => requestApi("/exams"),
+  getExamPrepOverview: (params = {}) =>
+    requestApi("/exam-preparation/exams", { params }),
+  getExamPrepResources: (params = {}) =>
+    requestApi("/exam-preparation/resources", { params }),
+  getPersonalizedResources: (params = {}) =>
+    requestApi("/resources/personalized", { params }),
   prepareExam: (payload) =>
     requestApi("/exams/prepare", { method: "POST", body: payload }),
   listSkills: (category) =>
     requestApi("/skills", { params: category ? { category } : undefined }),
+  searchSkills: (params = {}) => requestApi("/skills/search", { params }),
+  getSkillAnalysisSummary: (params = {}) =>
+    requestApi("/skills/analysis", { params }),
+  getSkillDevelopmentOverview: (params = {}) =>
+    requestApi("/skills/development", { params }),
   analyzeSkills: (payload) =>
     requestApi("/skills/analyze", { method: "POST", body: payload }),
   developSkill: (payload) =>
@@ -343,12 +360,22 @@ export const chatbotApi = {
   },
 };
 
+export const settingsApi = {
+  getSettings: () => requestApi("/settings"),
+  updateSettings: (payload) =>
+    requestApi("/settings", { method: "PUT", body: payload }),
+  listSupportTickets: () => requestApi("/support"),
+  submitSupportTicket: (payload) =>
+    requestApi("/support", { method: "POST", body: payload }),
+};
+
 export const badgesApi = {
   getMyBadges: () => requestApi("/badges/mine"),
 };
 
 export const adminApi = {
   getDashboardStats: () => requestApi("/admin/dashboard/stats"),
+  getAnalyticsOverview: () => requestApi("/admin/analytics/overview"),
   listStudents: (filters = {}) => requestApi("/admin/students", { params: filters }),
   getStudent: (studentId) => requestApi(`/admin/students/${studentId}`),
   updateStudent: (studentId, payload) =>
@@ -379,10 +406,84 @@ export const adminApi = {
       method: "POST",
       body: payload,
     }),
-  listResources: () => request("/resources/"),
+  // Resource Verification Manager
+  listResources: (params = {}) => requestApi("/admin/resources", { params }),
   createResource: (payload) =>
-    request("/resources/", { method: "POST", params: payload }),
-  deleteResource: (id) => request(`/resources/${id}`, { method: "DELETE" }),
+    requestApi("/admin/resources", { method: "POST", body: payload }),
+  updateResource: (id, payload) =>
+    requestApi(`/admin/resources/${id}`, { method: "PUT", body: payload }),
+  verifyResource: (id, payload) =>
+    requestApi(`/admin/resources/${id}/verify`, { method: "PATCH", body: payload }),
+  deleteResource: (id) => requestApi(`/admin/resources/${id}`, { method: "DELETE" }),
+  // Support & Contact Inbox
+  listSupportRequests: (params = {}) =>
+    requestApi("/admin/support-requests", { params }),
+  updateSupportRequest: (source, itemId, payload) =>
+    requestApi(`/admin/support-requests/${source}/${itemId}`, {
+      method: "PATCH",
+      body: payload,
+    }),
+  // Catalogs: Branches, Mappings, Role Skills, Exams & Quiz Bank
+  listBranches: () => requestApi("/admin/branches"),
+  createBranch: (payload) =>
+    requestApi("/admin/branches", { method: "POST", body: payload }),
+  updateBranch: (id, payload) =>
+    requestApi(`/admin/branches/${id}`, { method: "PUT", body: payload }),
+  toggleBranchStatus: (id, is_active) =>
+    requestApi(`/admin/branches/${id}/status`, {
+      method: "PATCH",
+      body: { is_active },
+    }),
+  listBranchMappings: (params = {}) =>
+    requestApi("/admin/branch-mappings", { params }),
+  createBranchMapping: (payload) =>
+    requestApi("/admin/branch-mappings", { method: "POST", body: payload }),
+  updateBranchMapping: (id, payload) =>
+    requestApi(`/admin/branch-mappings/${id}`, { method: "PUT", body: payload }),
+  deleteBranchMapping: (id) =>
+    requestApi(`/admin/branch-mappings/${id}`, { method: "DELETE" }),
+  listRoleSkills: (params = {}) => requestApi("/admin/role-skills", { params }),
+  createRoleSkill: (payload) =>
+    requestApi("/admin/role-skills", { method: "POST", body: payload }),
+  updateRoleSkill: (id, payload) =>
+    requestApi(`/admin/role-skills/${id}`, { method: "PUT", body: payload }),
+  deleteRoleSkill: (id) =>
+    requestApi(`/admin/role-skills/${id}`, { method: "DELETE" }),
+  listExams: (params = {}) => requestApi("/admin/exams", { params }),
+  createExam: (payload) =>
+    requestApi("/admin/exams", { method: "POST", body: payload }),
+  updateExam: (id, payload) =>
+    requestApi(`/admin/exams/${id}`, { method: "PUT", body: payload }),
+  toggleExamStatus: (id, is_active) =>
+    requestApi(`/admin/exams/${id}/status`, {
+      method: "PATCH",
+      body: { is_active },
+    }),
+  listQuizQuestions: (params = {}) =>
+    requestApi("/admin/quiz-questions", { params }),
+  createQuizQuestion: (payload) =>
+    requestApi("/admin/quiz-questions", { method: "POST", body: payload }),
+  updateQuizQuestion: (id, payload) =>
+    requestApi(`/admin/quiz-questions/${id}`, { method: "PUT", body: payload }),
+  toggleQuizQuestionStatus: (id, is_active) =>
+    requestApi(`/admin/quiz-questions/${id}/status`, {
+      method: "PATCH",
+      body: { is_active },
+    }),
+  deleteQuizQuestion: (id) =>
+    requestApi(`/admin/quiz-questions/${id}`, { method: "DELETE" }),
+  // AI & System Health Monitoring
+  getAiHealth: () => requestApi("/admin/monitoring/ai-health"),
+  getSystemHealth: () => requestApi("/admin/monitoring/system-health"),
+  // Audit Logs
+  listAuditLogs: (params = {}) => requestApi("/admin/audit-logs", { params }),
+  // RBAC Matrix & Role Assignment
+  getRbacMatrix: () => requestApi("/admin/rbac/roles"),
+  assignAdminRole: (adminId, admin_role) =>
+    requestApi(`/admin/rbac/admins/${adminId}`, {
+      method: "PATCH",
+      body: { admin_role },
+    }),
 };
 
 export const careerRecommendationsApi = {

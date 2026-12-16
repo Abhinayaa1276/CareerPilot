@@ -9,9 +9,11 @@ from fastapi.responses import JSONResponse
 
 from app.api.contact import router as contact_router
 from app.api.router import api_router
+from app.api.routes.admin_operations import router as admin_operations_router
 from app.api.routes.badges import router as badges_router
 from app.api.routes.career_recommendations import router as career_recommendations_router
 from app.api.routes.chatbot_v2 import router as chatbot_v2_router
+from app.api.routes.student_settings import router as student_settings_router
 from app.api.routes.coding import admin_coding_router, router as coding_router
 from app.api.routes.module1_admin import router as module1_admin_router
 from app.api.routes.module1_auth import router as module1_auth_router
@@ -102,6 +104,7 @@ app.include_router(contact_router, prefix="/api")
 app.include_router(module1_auth_router, prefix="/api/auth")
 app.include_router(module1_student_router, prefix="/api/student")
 app.include_router(module1_admin_router, prefix="/api/admin")
+app.include_router(admin_operations_router, prefix="/api/admin")
 app.include_router(module2_agents_router, prefix="/api")
 app.include_router(module2_learning_router, prefix="/api")
 app.include_router(coding_router, prefix="/api/coding")
@@ -109,6 +112,7 @@ app.include_router(admin_coding_router, prefix="/api/admin/coding")
 app.include_router(chatbot_v2_router, prefix="/api/chatbot")
 app.include_router(badges_router, prefix="/api/badges")
 app.include_router(career_recommendations_router, prefix="/api/careers")
+app.include_router(student_settings_router, prefix="/api")
 app.include_router(api_router, prefix="/api/v1")
 
 

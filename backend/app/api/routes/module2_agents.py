@@ -5,7 +5,7 @@ import json
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -18,6 +18,12 @@ from app.agents.specialized.skill_development_agent import run_skill_development
 from app.agents.student_context import ensure_catalog_seeded, load_student_context, safe_json_loads
 from app.core.config import settings
 from app.core.database import get_db
+from app.services.personalization_search_service import (
+    get_personalized_exams_overview,
+    list_personalized_resources,
+    search_skills_and_roles,
+)
+from app.services.recommendation_service import list_catalog_roles_personalized
 from app.models.module2 import (
     AgentExecutionLog,
     ExamCatalog,
@@ -193,12 +199,121 @@ def prepare_for_job(
 # --- Exams (Agent 2) ---
 @router.get("/exams", response_model=list[ExamCatalogOut], tags=["Module 2 Exams"])
 def list_exams(
-    _: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    ensure_catalog_seeded(db)
-    exams = db.query(ExamCatalog).order_by(ExamCatalog.id.asc()).all()
-    return [serialize_exam(e) for e in exams]
+    overview = get_personalized_exams_overview(db, user)
+    return overview["exams"]
+
+
+@router.get("/exam-preparation/exams", tags=["Module 2 Exams"])
+def get_branch_personalized_exams(
+    branch: str | None = Query(default=None),
+    category: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return branch-personalized GATE recommendations, all 30 GATE papers, placement/competitive exams, and prep history."""
+    return get_personalized_exams_overview(db, user, branch=branch, category=category, search=search)
+
+
+@router.get("/exam-preparation/resources", tags=["Module 2 Exams"])
+def get_exam_prep_resources(
+    branch: str | None = Query(default=None),
+    topic: str | None = Query(default=None),
+    exam: str | None = Query(default=None),
+    resource_type: str | None = Query(default=None),
+    difficulty: str | None = Query(default=None),
+    verified_only: bool = Query(default=False),
+    search: str | None = Query(default=None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return verified and branch-filtered learning resources for Exam Preparation."""
+    return list_personalized_resources(
+        db,
+        user,
+        branch=branch,
+        topic=topic,
+        exam=exam,
+        resource_type=resource_type,
+        difficulty=difficulty,
+        verified_only=verified_only,
+        search=search,
+    )
+
+
+@router.get("/job-preparation/roles", tags=["Module 2 Jobs"])
+def get_branch_job_prep_roles(
+    branch: str | None = Query(default=None),
+    category: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return branch-prioritized job roles with target career alignment while keeping all roles explorable."""
+    roles = list_catalog_roles_personalized(db, user, branch=branch, category=category, search=search)
+    ctx = load_student_context(db, user)
+    return {
+        "student_branch": ctx.get("academic", {}).get("department"),
+        "target_job_role": ctx.get("explicit_target_role"),
+        "roles": roles,
+    }
+
+
+@router.get("/job-preparation/resources", tags=["Module 2 Jobs"])
+def get_job_prep_resources(
+    branch: str | None = Query(default=None),
+    topic: str | None = Query(default=None),
+    role: str | None = Query(default=None),
+    resource_type: str | None = Query(default=None),
+    difficulty: str | None = Query(default=None),
+    verified_only: bool = Query(default=False),
+    search: str | None = Query(default=None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return verified and branch/role-filtered learning resources for Job Preparation."""
+    return list_personalized_resources(
+        db,
+        user,
+        branch=branch,
+        topic=topic,
+        role=role,
+        resource_type=resource_type,
+        difficulty=difficulty,
+        verified_only=verified_only,
+        search=search,
+    )
+
+
+@router.get("/resources/personalized", tags=["Learning Resources"])
+def get_all_personalized_resources(
+    branch: str | None = Query(default=None),
+    topic: str | None = Query(default=None),
+    role: str | None = Query(default=None),
+    exam: str | None = Query(default=None),
+    resource_type: str | None = Query(default=None),
+    difficulty: str | None = Query(default=None),
+    verified_only: bool = Query(default=False),
+    search: str | None = Query(default=None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Unified branch/role/exam/topic filterable verified learning resources endpoint."""
+    return list_personalized_resources(
+        db,
+        user,
+        branch=branch,
+        topic=topic,
+        role=role,
+        exam=exam,
+        resource_type=resource_type,
+        difficulty=difficulty,
+        verified_only=verified_only,
+        search=search,
+    )
 
 
 @router.post("/exams/prepare", response_model=ExamPreparationPlanOut, tags=["Module 2 Exams"])
@@ -319,3 +434,60 @@ def toggle_skill_module_completion(
     mod.completed = completed
     db.commit()
     return {"id": mod.id, "completed": mod.completed, "topic_title": mod.topic_title}
+
+
+@router.get("/skills/search", tags=["Module 2 Skills"])
+def search_skills_and_job_roles(
+    q: str = Query(default="", max_length=120),
+    kind: str = Query(default="all"),
+    branch: str | None = Query(default=None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Branch-prioritized search across ALL existing and newly added skills, topics, and job roles."""
+    return search_skills_and_roles(db, user, q=q, kind=kind, branch=branch)
+
+
+@router.get("/skills/analysis", response_model=SkillAnalysisReportOut, tags=["Module 2 Skills"])
+def get_skill_analysis_summary(
+    target_role: str | None = Query(default=None),
+    job_role_id: int | None = Query(default=None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """GET alias to run/retrieve the deterministic Skill Analysis Agent report."""
+    ctx = load_student_context(db, user)
+    return run_skill_analysis_agent(db, user, ctx, target_role=target_role, job_role_id=job_role_id)
+
+
+@router.get("/skills/development", tags=["Module 2 Skills"])
+def get_skill_development_overview(
+    q: str = Query(default="", max_length=120),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Retrieve student's existing Skill Development modules plus searchable branch-aware topics."""
+    search_data = search_skills_and_roles(db, user, q=q, kind="skill")
+    saved_modules = (
+        db.query(SkillDevelopmentModule)
+        .filter(SkillDevelopmentModule.user_id == user.id)
+        .order_by(SkillDevelopmentModule.id.desc())
+        .limit(30)
+        .all()
+    )
+    return {
+        "student_branch": search_data["student_branch"],
+        "skills": search_data["skills"],
+        "topics": search_data["topics"],
+        "saved_modules": [
+            {
+                "id": m.id,
+                "skill_name": m.skill_name,
+                "category": m.category,
+                "difficulty_level": m.difficulty_level,
+                "topic_title": m.topic_title,
+                "completed": m.completed,
+            }
+            for m in saved_modules
+        ],
+    }

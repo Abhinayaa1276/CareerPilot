@@ -29,6 +29,9 @@ class User(TimestampMixin, Base):
     phone_number: Mapped[str | None] = mapped_column(String(30), nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(20), default="student", server_default=text("'student'"), nullable=False)
+    admin_role: Mapped[str | None] = mapped_column(
+        String(40), default="super_admin", server_default=text("'super_admin'"), nullable=True
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)
     email_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"), nullable=False)
 
@@ -59,6 +62,12 @@ class User(TimestampMixin, Base):
     email_verification_tokens: Mapped[list["EmailVerificationToken"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+
+    @property
+    def permissions(self) -> list[str]:
+        from app.core.rbac import get_user_permissions
+
+        return get_user_permissions(self)
 
 
 class StudentProfile(TimestampMixin, Base):

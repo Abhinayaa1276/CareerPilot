@@ -8,6 +8,7 @@ from app.models.career import Career
 from app.models.module2 import ExamCatalog, JobRole
 from app.models.resource import LearningResource
 from app.models.skill import CareerSkill, Skill
+from app.services.branch_exam_resource_seed import seed_branch_exams_and_resources
 from app.services.career_recommendation_seed import seed_career_recommendations_catalog
 
 SKILL_CATALOG: list[tuple[str, str, str]] = [
@@ -513,10 +514,11 @@ def seed_module2_catalog(db: Session) -> dict[str, int]:
 
     db.commit()
     rec_counts = seed_career_recommendations_catalog(db)
+    branch_exam_counts = seed_branch_exams_and_resources(db)
     return {
-        "created_skills": created_skills,
+        "created_skills": created_skills + branch_exam_counts.get("added_skills", 0),
         "created_jobs": created_jobs + rec_counts.get("roles", 0),
-        "created_exams": created_exams,
-        "created_resources": created_resources,
+        "created_exams": created_exams + branch_exam_counts.get("created_exams", 0),
+        "created_resources": created_resources + branch_exam_counts.get("added_resources", 0),
         "created_branches": rec_counts.get("branches", 0),
     }

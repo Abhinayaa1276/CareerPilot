@@ -21,6 +21,7 @@ class AcademicBranch(TimestampMixin, Base):
     code: Mapped[str] = mapped_column(String(40), unique=True, index=True, nullable=False)
     name: Mapped[str] = mapped_column(String(140), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("1"), nullable=False)
 
     career_mappings: Mapped[list["BranchCareerMapping"]] = relationship(
         back_populates="branch", cascade="all, delete-orphan"

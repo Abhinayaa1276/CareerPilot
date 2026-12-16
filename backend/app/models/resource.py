@@ -39,6 +39,9 @@ class LearningResource(TimestampMixin, Base):
     related_exam: Mapped[str | None] = mapped_column(String(160), index=True, nullable=True)
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verified_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     skill: Mapped["Skill | None"] = relationship(back_populates="resources")

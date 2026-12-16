@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { module2Api } from "../../services/api";
+import { SearchFilterInput } from "../SearchFilterInput";
 import { CodingAssessmentIDE } from "./CodingAssessmentIDE";
 import { MultiQuestionAssessmentWorkspace } from "./coding/MultiQuestionAssessmentWorkspace";
 
@@ -30,6 +31,8 @@ export function PersonalizedRoadmapPanel({
   const [target, setTarget] = useState(defaultRole || careerGoal || "Java Developer");
   const [durationWeeks, setDurationWeeks] = useState("8");
   const [selectedId, setSelectedId] = useState(null);
+  const [roadmapSearch, setRoadmapSearch] = useState("");
+  const [taskSearch, setTaskSearch] = useState("");
 
   const loadRoadmaps = async () => {
     setLoadingList(true);
@@ -211,7 +214,22 @@ export function PersonalizedRoadmapPanel({
             <h3 className="font-display text-sm font-bold text-navy-900">
               Saved Roadmaps ({roadmaps.length})
             </h3>
-            {roadmaps.map((rm) => (
+            <SearchFilterInput
+              value={roadmapSearch}
+              onChange={setRoadmapSearch}
+              placeholder="Search roadmaps..."
+            />
+            <div className="space-y-2 max-h-[28rem] overflow-y-auto pr-1">
+            {roadmaps
+              .filter((rm) => {
+                const q = roadmapSearch.trim().toLowerCase();
+                return (
+                  !q ||
+                  rm.title.toLowerCase().includes(q) ||
+                  (rm.target_job_or_skill || "").toLowerCase().includes(q)
+                );
+              })
+              .map((rm) => (
               <button
                 key={rm.id}
                 type="button"
@@ -234,6 +252,7 @@ export function PersonalizedRoadmapPanel({
                 </p>
               </button>
             ))}
+            </div>
           </div>
 
           {activeRoadmap && (
@@ -247,13 +266,35 @@ export function PersonalizedRoadmapPanel({
                     Current: {activeRoadmap.learning_phase} • {activeRoadmap.estimated_duration} • Priority: {activeRoadmap.priority}
                   </p>
                 </div>
-                <span className="rounded-full bg-royal-50 px-3 py-1 text-xs font-bold text-royal-700">
-                  {activeRoadmap.completion_percent}% Complete
-                </span>
+                <div className="flex items-center gap-2">
+                  <SearchFilterInput
+                    value={taskSearch}
+                    onChange={setTaskSearch}
+                    placeholder="Filter phases or tasks..."
+                    className="w-52"
+                  />
+                  <span className="rounded-full bg-royal-50 px-3 py-1 text-xs font-bold text-royal-700 shrink-0">
+                    {activeRoadmap.completion_percent}% Complete
+                  </span>
+                </div>
               </div>
 
               <div className="space-y-4">
-                {activeRoadmap.phases.map((phase) => (
+                {activeRoadmap.phases
+                  .map((phase) => {
+                    const q = taskSearch.trim().toLowerCase();
+                    if (!q) return phase;
+                    const phaseHit = phase.phase_name.toLowerCase().includes(q);
+                    const matchingTasks = phase.tasks.filter(
+                      (t) =>
+                        t.learning_topic.toLowerCase().includes(q) ||
+                        (t.daily_task_description || "").toLowerCase().includes(q)
+                    );
+                    if (!phaseHit && matchingTasks.length === 0) return null;
+                    return { ...phase, tasks: phaseHit ? phase.tasks : matchingTasks };
+                  })
+                  .filter(Boolean)
+                  .map((phase) => (
                   <div key={phase.id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
@@ -334,6 +375,7 @@ export function DailyAssessmentsPanel({
   const [topic, setTopic] = useState(defaultRole || "Java");
   const [difficulty, setDifficulty] = useState("intermediate");
   const [questionCount, setQuestionCount] = useState("4");
+  const [historySearch, setHistorySearch] = useState("");
   const [generating, setGenerating] = useState(false);
   const [activePackage, setActivePackage] = useState(null);
   const [answers, setAnswers] = useState({});
@@ -667,15 +709,39 @@ export function DailyAssessmentsPanel({
         </div>
       )}
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-6">
-        <h3 className="font-display text-base font-bold text-navy-900">
-          Assessment History ({pastResults.length})
-        </h3>
-        <div className="mt-3 space-y-2">
-          {pastResults.length === 0 ? (
-            <p className="text-sm text-slate-500">No evaluations recorded yet.</p>
-          ) : (
-            pastResults.map((r) => (
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <h3 className="font-display text-base font-bold text-navy-900">
+            Assessment History ({pastResults.length})
+          </h3>
+          {pastResults.length > 0 && (
+            <SearchFilterInput
+              value={historySearch}
+              onChange={setHistorySearch}
+              placeholder="Search history..."
+              className="sm:w-56"
+            />
+          )}
+        </div>
+        <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+          {(() => {
+            const q = historySearch.trim().toLowerCase();
+            const filteredHist = pastResults.filter(
+              (r) =>
+                !q ||
+                (r.topic || "").toLowerCase().includes(q) ||
+                (r.category || "").toLowerCase().includes(q)
+            );
+            if (filteredHist.length === 0) {
+              return (
+                <p className="text-sm text-slate-500">
+                  {pastResults.length === 0
+                    ? "No evaluations recorded yet."
+                    : "No assessment history items match your search."}
+                </p>
+              );
+            }
+            return filteredHist.map((r) => (
               <div
                 key={r.id}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-4 py-2.5 text-xs"
@@ -688,8 +754,8 @@ export function DailyAssessmentsPanel({
                   {r.score}/{r.total_questions} ({r.percentage}%)
                 </span>
               </div>
-            ))
-          )}
+            ));
+          })()}
         </div>
       </div>
         </>

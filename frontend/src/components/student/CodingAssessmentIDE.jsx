@@ -18,6 +18,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { codingApi } from "../../services/api";
+import { SearchFilterInput } from "../SearchFilterInput";
 
 // Configure Monaco loader to use the bundled local package (no external CDN dependency)
 loader.config({ monaco });
@@ -58,6 +59,7 @@ export function CodingAssessmentIDE({
 
   const [difficultyFilter, setDifficultyFilter] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
+  const [questionSearch, setQuestionSearch] = useState("");
 
   const [mode, setMode] = useState("practice"); // practice | assessment
   const [language, setLanguage] = useState("python");
@@ -236,12 +238,21 @@ export function CodingAssessmentIDE({
   };
 
   const filteredQuestions = useMemo(() => {
+    const qLower = questionSearch.trim().toLowerCase();
     return (questions || []).filter((q) => {
       if (difficultyFilter && q.difficulty !== difficultyFilter) return false;
       if (categoryFilter && q.category !== categoryFilter) return false;
+      if (
+        qLower &&
+        !q.title.toLowerCase().includes(qLower) &&
+        !(q.category || "").toLowerCase().includes(qLower) &&
+        !(q.difficulty || "").toLowerCase().includes(qLower)
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [questions, difficultyFilter, categoryFilter]);
+  }, [questions, difficultyFilter, categoryFilter, questionSearch]);
 
   const categories = useMemo(
     () => Array.from(new Set((questions || []).map((q) => q.category))),
@@ -273,6 +284,14 @@ export function CodingAssessmentIDE({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <SearchFilterInput
+            value={questionSearch}
+            onChange={setQuestionSearch}
+            placeholder="Search coding problems..."
+            resultCount={filteredQuestions.length}
+            totalCount={questions.length}
+            className="w-52"
+          />
           <select
             value={difficultyFilter}
             onChange={(e) => setDifficultyFilter(e.target.value)}

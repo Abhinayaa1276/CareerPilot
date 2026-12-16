@@ -33,6 +33,7 @@ from app.schemas.auth import (
     TokenOut,
     UserOut,
 )
+from app.schemas.settings_support import ChangePasswordIn
 from app.services.email_service import (
     is_smtp_configured,
     send_password_reset_confirmation_email,
@@ -263,6 +264,22 @@ async def reset_password(data: ResetPasswordIn, db: Session = Depends(get_db)):
 @router.get("/me", response_model=UserOut)
 def auth_me(user: User = Depends(get_current_user)):
     return user
+
+
+@router.post("/change-password", response_model=MessageOut)
+def auth_change_password(
+    data: ChangePasswordIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Change the authenticated user's password after verifying their current password."""
+    if not verify_password(data.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    if data.current_password == data.new_password:
+        raise HTTPException(status_code=400, detail="New password must be different from your current password")
+    user.password_hash = hash_password(data.new_password)
+    db.commit()
+    return {"message": "Your password has been updated successfully."}
 
 
 @router.post("/logout", response_model=LogoutOut)

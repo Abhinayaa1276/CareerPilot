@@ -17,7 +17,13 @@ from app.core.security import hash_password
 from app.models.user import User
 
 
-def seed_admin(email: str, full_name: str, password: str) -> User:
+def seed_admin(
+    email: str,
+    full_name: str,
+    password: str,
+    *,
+    admin_role: str = "super_admin",
+) -> User:
     normalized_email = email.strip().lower()
     if len(password) < 8:
         raise ValueError("Admin password must be at least 8 characters.")
@@ -29,6 +35,7 @@ def seed_admin(email: str, full_name: str, password: str) -> User:
             user.full_name = full_name.strip()
             user.password_hash = hash_password(password)
             user.role = "admin"
+            user.admin_role = admin_role
             user.is_active = True
         else:
             user = User(
@@ -36,6 +43,7 @@ def seed_admin(email: str, full_name: str, password: str) -> User:
                 email=normalized_email,
                 password_hash=hash_password(password),
                 role="admin",
+                admin_role=admin_role,
                 is_active=True,
             )
             db.add(user)
@@ -50,12 +58,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Seed an administrator user for CareerPilot.")
     parser.add_argument("--email", default=os.getenv("ADMIN_EMAIL", ""))
     parser.add_argument("--name", default=os.getenv("ADMIN_FULL_NAME", "CareerPilot Admin"))
+    parser.add_argument("--admin-role", default=os.getenv("ADMIN_RBAC_ROLE", "super_admin"))
     args = parser.parse_args()
 
     email = args.email or input("Admin email: ").strip()
     password = os.getenv("ADMIN_PASSWORD") or getpass.getpass("Admin password (min 8 chars): ")
-    user = seed_admin(email=email, full_name=args.name, password=password)
-    print(f"Admin account ready: id={user.id} email={user.email} role={user.role}")
+    user = seed_admin(email=email, full_name=args.name, password=password, admin_role=args.admin_role)
+    print(f"Admin account ready: id={user.id} email={user.email} role={user.role} admin_role={user.admin_role}")
 
 
 if __name__ == "__main__":

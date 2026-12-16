@@ -84,6 +84,8 @@ class UserOut(BaseModel):
     email: EmailStr
     phone_number: str | None = None
     role: str
+    admin_role: str | None = None
+    permissions: list[str] = Field(default_factory=list)
     is_active: bool = True
     email_verified: bool = True
     model_config = ConfigDict(from_attributes=True)

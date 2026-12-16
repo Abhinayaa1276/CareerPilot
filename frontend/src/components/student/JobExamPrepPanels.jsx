@@ -1,40 +1,285 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
+  BookOpen,
   Briefcase,
   CheckCircle2,
   ClipboardList,
   Compass,
+  ExternalLink,
+  Filter,
   GraduationCap,
   HelpCircle,
+  History,
   Loader2,
+  Search,
+  ShieldCheck,
   Sparkles,
 } from "lucide-react";
 import { module2Api } from "../../services/api";
 
+const BRANCH_OPTIONS = ["", "CSE", "IT", "ECE", "EEE", "ME", "CE", "AIML"];
+
+function VerifiedResourcesSection({
+  title = "Verified Learning Resources",
+  defaultBranch = "",
+  contextRole = "",
+  contextExam = "",
+  mode = "job", // "job" | "exam"
+}) {
+  const [branchFilter, setBranchFilter] = useState(defaultBranch || "");
+  const [topicQuery, setTopicQuery] = useState("");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [difficultyFilter, setDifficultyFilter] = useState("all");
+  const [matchContextOnly, setMatchContextOnly] = useState(false);
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setBranchFilter(defaultBranch || "");
+  }, [defaultBranch]);
+
+  const fetchResources = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = {
+        ...(branchFilter ? { branch: branchFilter } : {}),
+        ...(topicQuery.trim() ? { topic: topicQuery.trim() } : {}),
+        ...(typeFilter !== "all" ? { resource_type: typeFilter } : {}),
+        ...(difficultyFilter !== "all" ? { difficulty: difficultyFilter } : {}),
+        ...(matchContextOnly && contextRole ? { role: contextRole } : {}),
+        ...(matchContextOnly && contextExam ? { exam: contextExam } : {}),
+      };
+      const fetcher =
+        mode === "exam" ? module2Api.getExamPrepResources : module2Api.getJobPrepResources;
+      const res = await fetcher(params);
+      setItems(res?.resources || []);
+    } catch {
+      setItems([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [branchFilter, topicQuery, typeFilter, difficultyFilter, matchContextOnly, contextRole, contextExam, mode]);
+
+  useEffect(() => {
+    fetchResources();
+  }, [fetchResources]);
+
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div>
+          <h3 className="font-display text-base font-bold text-navy-900 flex items-center gap-2">
+            <BookOpen className="h-4 w-4 text-royal-600" />
+            {title} ({items.length})
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Official documentation and academic references prioritized by your branch, target role, and examination.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={topicQuery}
+              onChange={(e) => setTopicQuery(e.target.value)}
+              placeholder="Filter topic..."
+              className="rounded-xl border border-slate-200 pl-8 pr-3 py-1.5 text-xs focus:border-royal-500 focus:outline-none"
+            />
+          </div>
+          <select
+            value={branchFilter}
+            onChange={(e) => setBranchFilter(e.target.value)}
+            aria-label="Filter resources by branch"
+            className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+          >
+            <option value="">All Branches</option>
+            {BRANCH_OPTIONS.filter(Boolean).map((b) => (
+              <option key={b} value={b}>
+                {b}
+              </option>
+            ))}
+          </select>
+          <select
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+            aria-label="Filter resources by type"
+            className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+          >
+            <option value="all">All Types</option>
+            <option value="documentation">Documentation</option>
+            <option value="course">Course</option>
+            <option value="official_exam">Official Exam</option>
+            <option value="article">Article</option>
+          </select>
+          <select
+            value={difficultyFilter}
+            onChange={(e) => setDifficultyFilter(e.target.value)}
+            aria-label="Filter resources by difficulty"
+            className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+          >
+            <option value="all">All Levels</option>
+            <option value="beginner">Beginner</option>
+            <option value="intermediate">Intermediate</option>
+            <option value="advanced">Advanced</option>
+          </select>
+          {(contextRole || contextExam) && (
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={matchContextOnly}
+                onChange={(e) => setMatchContextOnly(e.target.checked)}
+                className="rounded border-slate-300 text-royal-600"
+              />
+              Match Active {contextExam ? "Exam" : "Role"}
+            </label>
+          )}
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="py-6 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+          <Loader2 className="h-4 w-4 animate-spin text-royal-600" />
+          Loading verified learning resources...
+        </div>
+      ) : items.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-5 text-center text-xs text-slate-500">
+          No resources match the selected filters. Try switching Branch to All Branches or clearing the topic filter.
+        </p>
+      ) : (
+        <div className="grid gap-3 md:grid-cols-2">
+          {items.slice(0, 12).map((res) => (
+            <div
+              key={res.id}
+              className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between gap-2.5"
+            >
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                    <ShieldCheck className="h-3 w-3" />
+                    {res.verification_status}
+                  </span>
+                  <div className="flex items-center gap-1.5 text-[10px]">
+                    <span className="rounded-md bg-white border border-slate-200 px-1.5 py-0.5 font-semibold text-navy-900">
+                      {res.related_branch}
+                    </span>
+                    <span className="rounded-md bg-royal-50 px-1.5 py-0.5 font-semibold text-royal-700 capitalize">
+                      {res.resource_type.replace("_", " ")} • {res.difficulty}
+                    </span>
+                  </div>
+                </div>
+                <p className="font-display text-sm font-bold text-navy-900">{res.title}</p>
+                <p className="text-xs text-slate-600">{res.description}</p>
+                <p className="text-[11px] text-slate-500">
+                  <strong>Topic:</strong> {res.topic} • <strong>Source:</strong> {res.provider}
+                  {res.related_role ? ` • Role: ${res.related_role}` : ""}
+                  {res.related_exam ? ` • Exam: ${res.related_exam}` : ""}
+                </p>
+              </div>
+              <div className="flex items-center justify-between pt-2 border-t border-slate-200/70 text-[11px]">
+                <span className="text-slate-400">
+                  {res.last_verified_at
+                    ? `Verified ${new Date(res.last_verified_at).toLocaleDateString()}`
+                    : "Verified catalog link"}
+                </span>
+                <a
+                  href={res.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold text-royal-600 hover:underline"
+                >
+                  Open Resource <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function JobPreparationPanel({
   jobs,
   defaultRole,
+  profileDepartment,
   onGoalUpdated,
   onNotify,
   onError,
 }) {
+  const [personalizedRoles, setPersonalizedRoles] = useState([]);
+  const [studentBranch, setStudentBranch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("All");
+  const [showCrossBranch, setShowCrossBranch] = useState(true);
+  const [roleSearch, setRoleSearch] = useState("");
   const [selectedJobId, setSelectedJobId] = useState(null);
+  const [activeJobDetail, setActiveJobDetail] = useState(null);
   const [customFocus, setCustomFocus] = useState("");
   const [loadingPlan, setLoadingPlan] = useState(false);
   const [plan, setPlan] = useState(null);
 
-  const categories = ["All", ...Array.from(new Set((jobs || []).map((j) => j.category)))];
-  const filteredJobs =
-    categoryFilter === "All"
-      ? jobs || []
-      : (jobs || []).filter((j) => j.category === categoryFilter);
+  const loadPersonalizedRoles = useCallback(async () => {
+    try {
+      const res = await module2Api.getJobPrepRoles();
+      setPersonalizedRoles(res?.roles || []);
+      setStudentBranch(res?.student_branch || "");
+    } catch {
+      setPersonalizedRoles([]);
+    }
+  }, []);
 
-  const activeJob =
+  useEffect(() => {
+    loadPersonalizedRoles();
+  }, [loadPersonalizedRoles, profileDepartment, defaultRole]);
+
+  const rolePool = personalizedRoles.length > 0 ? personalizedRoles : jobs || [];
+  const categories = ["All", ...Array.from(new Set(rolePool.map((j) => j.category)))];
+
+  const filteredJobs = rolePool.filter((j) => {
+    if (!showCrossBranch && j.is_cross_branch && !j.is_target_role) return false;
+    if (categoryFilter !== "All" && j.category !== categoryFilter) return false;
+    if (roleSearch.trim()) {
+      const q = roleSearch.trim().toLowerCase();
+      if (
+        !j.title.toLowerCase().includes(q) &&
+        !j.category.toLowerCase().includes(q) &&
+        !(j.overview || "").toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const activeJobSummary =
     filteredJobs.find((j) => j.id === selectedJobId) ||
-    (jobs || []).find((j) => j.title.toLowerCase() === (defaultRole || "").toLowerCase()) ||
+    rolePool.find((j) => j.title.toLowerCase() === (defaultRole || "").toLowerCase()) ||
     filteredJobs[0] ||
     null;
+
+  useEffect(() => {
+    let cancelled = false;
+    const fetchJobDetail = async () => {
+      if (!activeJobSummary?.id) {
+        setActiveJobDetail(null);
+        return;
+      }
+      // Always load full JobRoleOut (required_skills, technical_interview_topics, aptitude, coding, communication)
+      try {
+        const detail = await module2Api.getJob(activeJobSummary.id);
+        if (!cancelled) setActiveJobDetail(detail);
+      } catch {
+        if (!cancelled) setActiveJobDetail(activeJobSummary);
+      }
+    };
+    fetchJobDetail();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeJobSummary?.id]);
+
+  const activeJob = activeJobDetail || activeJobSummary;
 
   const handlePrepare = async () => {
     if (!activeJob || loadingPlan) return;
@@ -57,36 +302,60 @@ export function JobPreparationPanel({
 
   return (
     <div className="space-y-6">
-      <div className="rounded-2xl border border-slate-200 bg-white p-6">
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-lg font-bold text-navy-900 flex items-center gap-2">
               <Briefcase className="h-5 w-5 text-royal-600" />
-              Job Preparation Agent ({(jobs || []).length} Roles)
+              Job Preparation Agent ({rolePool.length} Roles)
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Explore Software Development, Data &amp; Analytics, and specialized tech roles with tailored interview plans.
+              {studentBranch
+                ? `Prioritized for ${studentBranch} & your target career (${defaultRole || "Explore all"}). Toggle filters to explore outside your branch anytime.`
+                : "Personalized across Software, Data, ECE, EEE, Mechanical, and Civil careers with interview plans."}
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {categories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCategoryFilter(cat)}
-                className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  categoryFilter === cat
-                    ? "bg-royal-600 text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={roleSearch}
+                onChange={(e) => setRoleSearch(e.target.value)}
+                placeholder="Search roles..."
+                className="rounded-xl border border-slate-200 pl-8 pr-3 py-1.5 text-xs focus:border-royal-500 focus:outline-none"
+              />
+            </div>
+            <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showCrossBranch}
+                onChange={(e) => setShowCrossBranch(e.target.checked)}
+                className="rounded border-slate-300 text-royal-600"
+              />
+              Explore Outside Branch
+            </label>
           </div>
         </div>
 
-        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="flex flex-wrap gap-2">
+          {categories.map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setCategoryFilter(cat)}
+              className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
+                categoryFilter === cat
+                  ? "bg-royal-600 text-white"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 max-h-96 overflow-y-auto pr-1">
           {filteredJobs.map((job) => {
             const isSelected = activeJob?.id === job.id;
             return (
@@ -103,9 +372,23 @@ export function JobPreparationPanel({
                     : "border-slate-200 bg-slate-50/60 hover:border-royal-200 hover:bg-white"
                 }`}
               >
-                <span className="text-[11px] font-semibold uppercase tracking-wide text-royal-700">
-                  {job.category}
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-royal-700">
+                    {job.category}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {job.is_target_role && (
+                      <span className="rounded-full bg-royal-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                        Target
+                      </span>
+                    )}
+                    {typeof job.skill_match_percent === "number" && (
+                      <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                        {job.skill_match_percent}%
+                      </span>
+                    )}
+                  </div>
+                </div>
                 <p className="mt-1 font-display text-sm font-bold text-navy-900">{job.title}</p>
                 <p className="mt-1 text-xs text-slate-500 line-clamp-2">{job.overview}</p>
               </button>
@@ -132,12 +415,12 @@ export function JobPreparationPanel({
                 Required Skills
               </p>
               <div className="mt-2 flex flex-wrap gap-2">
-                {activeJob.required_skills.map((req) => (
+                {(activeJob.required_skills || []).map((req, idx) => (
                   <span
-                    key={req.skill}
+                    key={typeof req === "string" ? `${req}-${idx}` : req.skill}
                     className="rounded-lg border border-blue-100 bg-blue-50/60 px-2.5 py-1 text-xs font-medium text-navy-900"
                   >
-                    {req.skill} (Lvl {req.required_level}/5)
+                    {typeof req === "string" ? req : `${req.skill} (Lvl ${req.required_level}/5)`}
                   </span>
                 ))}
               </div>
@@ -149,12 +432,12 @@ export function JobPreparationPanel({
                 <p className="mt-1 text-slate-600">{activeJob.eligibility_requirements}</p>
               </div>
               <div className="rounded-xl bg-slate-50 p-3.5">
-                <p className="font-semibold text-navy-900">Coding Requirements</p>
+                <p className="font-semibold text-navy-900">Coding / Practical Requirements</p>
                 <p className="mt-1 text-slate-600">{activeJob.coding_requirements}</p>
               </div>
               <div className="rounded-xl bg-slate-50 p-3.5">
                 <p className="font-semibold text-navy-900">Aptitude Topics</p>
-                <p className="mt-1 text-slate-600">{activeJob.aptitude_topics.join(", ")}</p>
+                <p className="mt-1 text-slate-600">{(activeJob.aptitude_topics || []).join(", ")}</p>
               </div>
               <div className="rounded-xl bg-slate-50 p-3.5">
                 <p className="font-semibold text-navy-900">Communication</p>
@@ -167,7 +450,7 @@ export function JobPreparationPanel({
                 type="text"
                 value={customFocus}
                 onChange={(e) => setCustomFocus(e.target.value)}
-                placeholder="Optional focus (e.g., Spring Boot interviews, system design)"
+                placeholder="Optional focus (e.g., technical interview drills, system design)"
                 className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-royal-500 focus:outline-none"
               />
               <button
@@ -237,11 +520,27 @@ export function JobPreparationPanel({
           </div>
         </div>
       )}
+
+      <VerifiedResourcesSection
+        title="Verified Job Preparation Resources"
+        defaultBranch={studentBranch}
+        contextRole={activeJob?.title || ""}
+        mode="job"
+      />
     </div>
   );
 }
 
-export function ExamPreparationPanel({ exams, onOpenCodingIde, onNotify, onError }) {
+export function ExamPreparationPanel({
+  exams,
+  profileDepartment,
+  onOpenCodingIde,
+  onNotify,
+  onError,
+}) {
+  const [overview, setOverview] = useState(null);
+  const [categoryFilter, setCategoryFilter] = useState("Recommended");
+  const [examSearch, setExamSearch] = useState("");
   const [selectedExamId, setSelectedExamId] = useState(null);
   const [weakInput, setWeakInput] = useState("");
   const [hoursPerDay, setHoursPerDay] = useState("2");
@@ -249,8 +548,63 @@ export function ExamPreparationPanel({ exams, onOpenCodingIde, onNotify, onError
   const [prepPlan, setPrepPlan] = useState(null);
   const [selectedAnswers, setSelectedAnswers] = useState({});
 
+  const loadExamOverview = useCallback(async () => {
+    try {
+      const res = await module2Api.getExamPrepOverview();
+      setOverview(res);
+      if (res?.recommended_gate_paper?.id) {
+        setSelectedExamId((prev) => prev || res.recommended_gate_paper.id);
+      } else if (res?.exams?.length) {
+        setSelectedExamId((prev) => prev || res.exams[0].id);
+      }
+    } catch {
+      // Fallback to parent exams prop
+    }
+  }, []);
+
+  useEffect(() => {
+    loadExamOverview();
+  }, [loadExamOverview, profileDepartment]);
+
+  const examList = overview?.exams || exams || [];
+  const studentBranch = overview?.student_branch || "";
+  const recommendedGate = overview?.recommended_gate_paper || null;
+
+  const filteredExams = examList.filter((ex) => {
+    if (categoryFilter === "Recommended") {
+      if (studentBranch && !ex.is_recommended) {
+        return false;
+      }
+    } else if (categoryFilter !== "All" && ex.category !== categoryFilter) {
+      return false;
+    }
+    if (examSearch.trim()) {
+      const q = examSearch.trim().toLowerCase();
+      if (
+        !ex.name.toLowerCase().includes(q) &&
+        !(ex.exam_code || "").toLowerCase().includes(q) &&
+        !(ex.description || "").toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+
   const activeExam =
-    (exams || []).find((e) => e.id === selectedExamId) || (exams || [])[0] || null;
+    examList.find((e) => e.id === selectedExamId) ||
+    filteredExams[0] ||
+    examList[0] ||
+    null;
+
+  const categories = [
+    ...(studentBranch ? ["Recommended"] : []),
+    "All",
+    "GATE Papers",
+    "Technical Examinations",
+    "Placement Preparation",
+    "Competitive Exams",
+  ];
 
   const handleGenerateExamPlan = async (event) => {
     event.preventDefault();
@@ -269,6 +623,7 @@ export function ExamPreparationPanel({ exams, onOpenCodingIde, onNotify, onError
       });
       setPrepPlan(res);
       setSelectedAnswers({});
+      loadExamOverview();
       onNotify(`Exam Preparation Agent generated study plan for ${activeExam.name}.`);
     } catch (err) {
       onError(err.message || "Failed to generate exam preparation plan.");
@@ -279,17 +634,81 @@ export function ExamPreparationPanel({ exams, onOpenCodingIde, onNotify, onError
 
   return (
     <div className="space-y-6">
-      <div className="rounded-2xl border border-slate-200 bg-white p-6">
-        <h2 className="font-display text-lg font-bold text-navy-900 flex items-center gap-2">
-          <GraduationCap className="h-5 w-5 text-royal-600" />
-          Exam Preparation Agent (Placement &amp; Competitive Exams)
-        </h2>
-        <p className="mt-1 text-xs text-slate-500">
-          Topic-wise preparation plans, verified syllabus breakdowns, and practice questions for Placement, GATE, GRE, and CAT.
-        </p>
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-bold text-navy-900 flex items-center gap-2">
+              <GraduationCap className="h-5 w-5 text-royal-600" />
+              Exam Preparation Agent ({examList.length} Papers &amp; Assessments)
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Covers all 30 official GATE papers, branch technical assessments, Placement Prep, GRE, and CAT.
+            </p>
+          </div>
+          <div className="relative">
+            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={examSearch}
+              onChange={(e) => {
+                setExamSearch(e.target.value);
+                if (e.target.value.trim() && categoryFilter === "Recommended") {
+                  setCategoryFilter("All");
+                }
+              }}
+              placeholder="Search GATE EC, ME, CE, Placement..."
+              className="rounded-xl border border-slate-200 pl-8 pr-3 py-2 text-xs focus:border-royal-500 focus:outline-none w-64"
+            />
+          </div>
+        </div>
 
-        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {(exams || []).map((ex) => {
+        {/* Detected branch & recommended GATE banner */}
+        {recommendedGate && (
+          <div className="rounded-xl border border-royal-200 bg-gradient-to-r from-royal-50 to-cyan-50 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-royal-700">
+                Detected Academic Branch: {overview?.raw_department || studentBranch}
+              </p>
+              <p className="mt-0.5 text-sm font-bold text-navy-900">
+                Recommended GATE Paper: {recommendedGate.name}
+              </p>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Preferred paper codes: {(overview?.preferred_gate_codes || []).join(", ")} — you can also select any other GATE paper below.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedExamId(recommendedGate.id);
+                setPrepPlan(null);
+              }}
+              className="shrink-0 rounded-xl bg-royal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-royal-700"
+            >
+              Open Recommended GATE ({recommendedGate.exam_code})
+            </button>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Filter className="h-3.5 w-3.5 text-slate-400" />
+          {categories.map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setCategoryFilter(cat)}
+              className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
+                categoryFilter === cat
+                  ? "bg-royal-600 text-white"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 max-h-80 overflow-y-auto pr-1">
+          {filteredExams.map((ex) => {
             const active = activeExam?.id === ex.id;
             return (
               <button
@@ -305,9 +724,16 @@ export function ExamPreparationPanel({ exams, onOpenCodingIde, onNotify, onError
                     : "border-slate-200 bg-slate-50/70 hover:border-royal-200 hover:bg-white"
                 }`}
               >
-                <span className="text-[11px] font-semibold uppercase tracking-wide text-royal-700">
-                  {ex.category}
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-royal-700">
+                    {ex.exam_code ? `${ex.category} • ${ex.exam_code}` : ex.category}
+                  </span>
+                  {ex.is_recommended && (
+                    <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                      For Your Branch
+                    </span>
+                  )}
+                </div>
                 <p className="mt-1 font-display text-sm font-bold text-navy-900">{ex.name}</p>
               </button>
             );
@@ -331,6 +757,28 @@ export function ExamPreparationPanel({ exams, onOpenCodingIde, onNotify, onError
                 </div>
               ))}
             </div>
+
+            {(activeExam.resources || []).length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Official Examination Portal &amp; Prep Guides
+                </p>
+                {activeExam.resources.map((res, i) => (
+                  <a
+                    key={i}
+                    href={res.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center justify-between text-xs font-semibold text-royal-600 hover:underline"
+                  >
+                    <span>
+                      {res.title} ({res.provider})
+                    </span>
+                    <ExternalLink className="h-3 w-3 shrink-0" />
+                  </a>
+                ))}
+              </div>
+            )}
 
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
               {activeExam.official_notice}
@@ -371,8 +819,32 @@ export function ExamPreparationPanel({ exams, onOpenCodingIde, onNotify, onError
               Study Plan &amp; Practice Questions
             </h3>
             {!prepPlan ? (
-              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-500">
-                Configure your daily hours and weak subjects to generate a custom exam schedule and practice set.
+              <div className="space-y-4">
+                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-500">
+                  Configure your daily hours and weak subjects to generate a custom exam schedule and branch-specific practice set for <strong>{activeExam.name}</strong>.
+                </div>
+
+                {(overview?.prep_history || []).length > 0 && (
+                  <div className="rounded-xl border border-slate-200 p-4 space-y-2">
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                      <History className="h-3.5 w-3.5 text-royal-600" />
+                      Recent Exam Preparation Progress ({overview.prep_history.length})
+                    </p>
+                    <ul className="space-y-1.5 text-xs">
+                      {overview.prep_history.slice(0, 5).map((h) => (
+                        <li
+                          key={h.id}
+                          className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2"
+                        >
+                          <span className="font-semibold text-navy-900">{h.exam_name}</span>
+                          <span className="text-slate-500">
+                            {(h.weak_subjects || []).join(", ") || "Full Syllabus"}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             ) : (
               <>
@@ -457,6 +929,13 @@ export function ExamPreparationPanel({ exams, onOpenCodingIde, onNotify, onError
           </div>
         </div>
       )}
+
+      <VerifiedResourcesSection
+        title="Verified Exam & Branch Learning Resources"
+        defaultBranch={studentBranch}
+        contextExam={activeExam?.name || ""}
+        mode="exam"
+      />
     </div>
   );
 }

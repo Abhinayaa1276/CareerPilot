@@ -16,6 +16,7 @@ import { ForgotPasswordPage } from "./pages/ForgotPasswordPage";
 import { ResetPasswordPage } from "./pages/ResetPasswordPage";
 import { StudentDashboard } from "./pages/StudentDashboard";
 import { AdminDashboard } from "./pages/AdminDashboard";
+import { initThemeFromStorage } from "./utils/theme";
 
 function HomePage({ navigate }) {
   return (
@@ -46,6 +47,10 @@ function AppRouter() {
       setPath(cleanNext);
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
+  }, []);
+
+  useEffect(() => {
+    initThemeFromStorage();
   }, []);
 
   useEffect(() => {

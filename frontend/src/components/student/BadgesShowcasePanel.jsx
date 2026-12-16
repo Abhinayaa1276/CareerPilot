@@ -22,6 +22,7 @@ import {
   UserCheck,
   Zap,
 } from "lucide-react";
+import { SearchFilterInput } from "../SearchFilterInput";
 
 const ICON_MAP = {
   rocket: Rocket,
@@ -66,6 +67,7 @@ const TIER_STYLES = {
 export function BadgesShowcasePanel({ showcase, loading, onRefresh }) {
   const [filter, setFilter] = useState("all"); // all | earned | locked
   const [categoryFilter, setCategoryFilter] = useState("All");
+  const [badgeSearch, setBadgeSearch] = useState("");
 
   const badges = showcase?.badges || [];
   const categories = useMemo(
@@ -74,13 +76,23 @@ export function BadgesShowcasePanel({ showcase, loading, onRefresh }) {
   );
 
   const visibleBadges = useMemo(() => {
+    const q = badgeSearch.trim().toLowerCase();
     return badges.filter((b) => {
       if (filter === "earned" && !b.earned) return false;
       if (filter === "locked" && b.earned) return false;
       if (categoryFilter !== "All" && b.category !== categoryFilter) return false;
+      if (
+        q &&
+        !b.title.toLowerCase().includes(q) &&
+        !b.category.toLowerCase().includes(q) &&
+        !(b.description || "").toLowerCase().includes(q) &&
+        !(b.criteria_text || "").toLowerCase().includes(q)
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [badges, filter, categoryFilter]);
+  }, [badges, filter, categoryFilter, badgeSearch]);
 
   if (loading && !showcase) {
     return (
@@ -145,19 +157,35 @@ export function BadgesShowcasePanel({ showcase, loading, onRefresh }) {
           ))}
         </div>
 
-        <select
-          value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
-          className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-navy-900"
-          aria-label="Filter badges by category"
-        >
-          {categories.map((cat) => (
-            <option key={cat} value={cat}>
-              {cat}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <SearchFilterInput
+            value={badgeSearch}
+            onChange={setBadgeSearch}
+            placeholder="Search badges..."
+            resultCount={visibleBadges.length}
+            totalCount={badges.length}
+            className="w-52"
+          />
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-navy-900"
+            aria-label="Filter badges by category"
+          >
+            {categories.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
+
+      {visibleBadges.length === 0 && (
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+          No achievement badges match your search or filter.
+        </div>
+      )}
 
       {/* Badge Grid */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

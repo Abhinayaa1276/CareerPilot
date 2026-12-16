@@ -1,14 +1,16 @@
 """Authentication and role-based authorization FastAPI dependencies."""
 from __future__ import annotations
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
+from app.core.rbac import has_permission
 from app.core.security import decode_token_payload
 from app.models.revoked_token import RevokedToken
 from app.models.user import User
+from app.services.audit_service import record_admin_audit
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/student/login")
 
@@ -51,3 +53,34 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="Administrator access required")
     return user
+
+
+def require_permission(permission: str):
+    """Enforce granular RBAC permission on administrator endpoints and log denied attempts."""
+
+    def _dependency(
+        request: Request,
+        user: User = Depends(require_admin),
+    ) -> User:
+        if not has_permission(user, permission):
+            with SessionLocal() as audit_db:
+                try:
+                    record_admin_audit(
+                        audit_db,
+                        actor=user,
+                        action=f"permission.denied:{permission}",
+                        target_type="endpoint",
+                        target_id=request.url.path[:80],
+                        status="denied",
+                        metadata={"method": request.method, "required_permission": permission},
+                    )
+                    audit_db.commit()
+                except Exception:
+                    audit_db.rollback()
+            raise HTTPException(
+                status_code=403,
+                detail=f"Administrator permission '{permission}' is required.",
+            )
+        return user
+
+    return _dependency

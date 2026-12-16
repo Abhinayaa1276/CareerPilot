@@ -4,10 +4,12 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_admin
+from app.api.deps import get_current_user, require_permission
 from app.core.database import get_db
 from app.models.assessment import Assessment, AssessmentAnswer, AssessmentAttempt, AssessmentQuestion
+from app.models.user import User
 from app.schemas.assessment import AssessmentCreate, QuestionCreate, SubmitAssessment
+from app.services.audit_service import record_admin_audit
 
 router = APIRouter()
 
@@ -18,20 +20,46 @@ def list_assessments(db: Session = Depends(get_db)):
 
 
 @router.post("/", status_code=201)
-def create_assessment(data: AssessmentCreate, db: Session = Depends(get_db), _=Depends(require_admin)):
+def create_assessment(
+    data: AssessmentCreate,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_permission("assessments:write")),
+):
     obj = Assessment(**data.model_dump())
     db.add(obj)
+    db.flush()
+    record_admin_audit(
+        db,
+        actor=actor,
+        action="create_assessment",
+        target_type="assessment",
+        target_id=obj.id,
+        metadata={"title": obj.title},
+    )
     db.commit()
     db.refresh(obj)
     return obj
 
 
 @router.delete("/{assessment_id}")
-def delete_assessment(assessment_id: int, db: Session = Depends(get_db), _=Depends(require_admin)):
+def delete_assessment(
+    assessment_id: int,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_permission("assessments:write")),
+):
     obj = db.get(Assessment, assessment_id)
     if not obj:
         raise HTTPException(404, "Assessment not found")
+    title = obj.title
     db.delete(obj)
+    record_admin_audit(
+        db,
+        actor=actor,
+        action="delete_assessment",
+        target_type="assessment",
+        target_id=assessment_id,
+        metadata={"title": title},
+    )
     db.commit()
     return {"message": "Assessment deleted"}
 
@@ -59,7 +87,12 @@ def get_assessment_questions(
 
 
 @router.post("/{assessment_id}/questions", status_code=201)
-def add_question(assessment_id: int, data: QuestionCreate, db: Session = Depends(get_db), _=Depends(require_admin)):
+def add_question(
+    assessment_id: int,
+    data: QuestionCreate,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_permission("assessments:write")),
+):
     if not db.get(Assessment, assessment_id):
         raise HTTPException(404, "Assessment not found")
     obj = AssessmentQuestion(
@@ -70,6 +103,15 @@ def add_question(assessment_id: int, data: QuestionCreate, db: Session = Depends
         skill_id=data.skill_id,
     )
     db.add(obj)
+    db.flush()
+    record_admin_audit(
+        db,
+        actor=actor,
+        action="add_assessment_question",
+        target_type="assessment_question",
+        target_id=obj.id,
+        metadata={"assessment_id": assessment_id},
+    )
     db.commit()
     db.refresh(obj)
     return {"id": obj.id, "question": obj.question}

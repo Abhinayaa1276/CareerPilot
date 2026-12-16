@@ -89,6 +89,12 @@ class ExamCatalogOut(BaseModel):
     id: int
     name: str
     category: str
+    exam_code: str | None = None
+    relevant_branches: list[str] = Field(default_factory=list)
+    is_branch_specific: bool = False
+    resources: list[dict[str, Any]] = Field(default_factory=list)
+    is_recommended: bool = False
+    branch_relevance: int = 1
     description: str
     sections: list[str]
     syllabus: dict[str, list[str]]

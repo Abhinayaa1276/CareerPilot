@@ -431,7 +431,7 @@ def build_personalized_recommendations(
         or (pref.specialization if pref else None)
     )
 
-    branches = db.query(AcademicBranch).order_by(AcademicBranch.id.asc()).all()
+    branches = db.query(AcademicBranch).filter(AcademicBranch.is_active.is_(True)).order_by(AcademicBranch.id.asc()).all()
     branch_code_map = {b.code: b for b in branches}
     active_branch_obj = branch_code_map.get(effective_branch) if effective_branch else None
 

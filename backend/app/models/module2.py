@@ -85,6 +85,9 @@ class ExamCatalog(TimestampMixin, Base):
     relevant_branches_json: Mapped[str] = mapped_column(Text, default="[]", server_default=text("'[]'"), nullable=False)
     is_branch_specific: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"), nullable=False)
     resources_json: Mapped[str] = mapped_column(Text, default="[]", server_default=text("'[]'"), nullable=False)
+    official_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    availability_period: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("1"), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     syllabus_json: Mapped[str] = mapped_column(Text, nullable=False)
     sections_json: Mapped[str] = mapped_column(Text, nullable=False)
@@ -290,6 +293,7 @@ class QuizQuestion(TimestampMixin, Base):
     options_json: Mapped[str] = mapped_column(Text, default="[]", server_default=text("'[]'"), nullable=False)
     correct_answer: Mapped[str] = mapped_column(String(500), nullable=False)
     explanation: Mapped[str] = mapped_column(Text, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("1"), nullable=False)
 
     quiz: Mapped["Quiz"] = relationship(back_populates="questions")
 

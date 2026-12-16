@@ -10,7 +10,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_admin
+from app.api.deps import get_current_user, require_permission
+from app.services.audit_service import record_admin_audit
 from app.core.database import get_db
 from app.models.assessment import Assessment, AssessmentAttempt
 from app.models.coding import (
@@ -727,7 +728,7 @@ def _create_question_record(
 
 @admin_coding_router.get("/questions", response_model=list[AdminCodingQuestionOut], tags=["Admin Coding IDE"])
 def admin_list_coding_questions(
-    _: User = Depends(require_admin),
+    _: User = Depends(require_permission("assessments:read")),
     db: Session = Depends(get_db),
 ):
     _ensure_seeded(db)
@@ -738,10 +739,19 @@ def admin_list_coding_questions(
 @admin_coding_router.post("/questions", response_model=AdminCodingQuestionOut, status_code=201, tags=["Admin Coding IDE"])
 def admin_create_coding_question(
     data: AdminCodingQuestionIn,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_permission("assessments:write")),
     db: Session = Depends(get_db),
 ):
     q = _create_question_record(db, admin_id=admin.id, data=data)
+    db.flush()
+    record_admin_audit(
+        db,
+        actor=admin,
+        action="create_coding_question",
+        target_type="coding_question",
+        target_id=q.id,
+        metadata={"title": q.title, "difficulty": q.difficulty},
+    )
     db.commit()
     db.refresh(q)
     return _serialize_admin_question(q, db)
@@ -750,7 +760,7 @@ def admin_create_coding_question(
 @admin_coding_router.post("/questions/bulk-import", response_model=AdminBulkImportOut, status_code=201, tags=["Admin Coding IDE"])
 def admin_bulk_import_coding_questions(
     data: AdminBulkImportIn,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_permission("assessments:write")),
     db: Session = Depends(get_db),
 ):
     existing_titles = {row[0].strip().lower() for row in db.query(CodingQuestion.title).all()}
@@ -767,6 +777,14 @@ def admin_bulk_import_coding_questions(
         created.append(q)
 
     if created:
+        db.flush()
+        record_admin_audit(
+            db,
+            actor=admin,
+            action="bulk_import_coding_questions",
+            target_type="coding_question",
+            metadata={"created_count": len(created), "skipped_count": len(skipped_titles)},
+        )
         db.commit()
         for q in created:
             db.refresh(q)
@@ -782,7 +800,7 @@ def admin_bulk_import_coding_questions(
 def admin_update_coding_question(
     question_id: int,
     data: AdminCodingQuestionIn,
-    _: User = Depends(require_admin),
+    actor: User = Depends(require_permission("assessments:write")),
     db: Session = Depends(get_db),
 ):
     q = db.get(CodingQuestion, question_id)
@@ -827,6 +845,14 @@ def admin_update_coding_question(
             )
         )
 
+    record_admin_audit(
+        db,
+        actor=actor,
+        action="update_coding_question",
+        target_type="coding_question",
+        target_id=q.id,
+        metadata={"title": q.title, "difficulty": q.difficulty, "is_published": q.is_published},
+    )
     db.commit()
     db.refresh(q)
     return _serialize_admin_question(q, db)
@@ -836,13 +862,21 @@ def admin_update_coding_question(
 def admin_toggle_publish_coding_question(
     question_id: int,
     data: AdminPublishToggleIn,
-    _: User = Depends(require_admin),
+    actor: User = Depends(require_permission("assessments:write")),
     db: Session = Depends(get_db),
 ):
     q = db.get(CodingQuestion, question_id)
     if not q:
         raise HTTPException(status_code=404, detail="Coding question not found")
     q.is_published = data.is_published
+    record_admin_audit(
+        db,
+        actor=actor,
+        action="toggle_coding_question_publish",
+        target_type="coding_question",
+        target_id=q.id,
+        metadata={"title": q.title, "is_published": q.is_published},
+    )
     db.commit()
     db.refresh(q)
     return _serialize_admin_question(q, db)
@@ -851,12 +885,21 @@ def admin_toggle_publish_coding_question(
 @admin_coding_router.delete("/questions/{question_id}", tags=["Admin Coding IDE"])
 def admin_delete_coding_question(
     question_id: int,
-    _: User = Depends(require_admin),
+    actor: User = Depends(require_permission("assessments:write")),
     db: Session = Depends(get_db),
 ):
     q = db.get(CodingQuestion, question_id)
     if not q:
         raise HTTPException(status_code=404, detail="Coding question not found")
+    title = q.title
     db.delete(q)
+    record_admin_audit(
+        db,
+        actor=actor,
+        action="delete_coding_question",
+        target_type="coding_question",
+        target_id=question_id,
+        metadata={"title": title},
+    )
     db.commit()
     return {"message": "Coding question deleted"}

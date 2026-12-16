@@ -11,6 +11,7 @@ from app.models.career_recommendation import AcademicBranch
 from app.models.module2 import (
     AssessmentResult,
     CareerGoal,
+    ExamCatalog,
     JobRole,
     LearningRoadmap,
     QuizAttempt,
@@ -19,6 +20,7 @@ from app.models.module2 import (
 )
 from app.models.skill import Skill, StudentSkill
 from app.models.user import StudentProfile, User
+from app.services.branch_exam_resource_seed import seed_branch_exams_and_resources
 from app.services.career_recommendation_seed import seed_career_recommendations_catalog
 from app.services.module2_seed import seed_module2_catalog
 
@@ -33,11 +35,14 @@ PROFICIENCY_LABELS = {
 
 
 def ensure_catalog_seeded(db: Session) -> None:
-    """Seed Module 2 job roles, skills, branches, exams, and verified resources on first access."""
+    """Seed Module 2 job roles, skills, branches, GATE papers, exams, and verified resources on first access."""
     if db.query(JobRole.id).first() is None:
         seed_module2_catalog(db)
-    elif db.query(AcademicBranch.id).first() is None:
-        seed_career_recommendations_catalog(db)
+    else:
+        if db.query(AcademicBranch.id).first() is None:
+            seed_career_recommendations_catalog(db)
+        if db.query(ExamCatalog).filter(ExamCatalog.exam_code == "EC").first() is None:
+            seed_branch_exams_and_resources(db)
 
 
 def parse_profile_skill_tokens(profile: StudentProfile | None) -> dict[str, int]:

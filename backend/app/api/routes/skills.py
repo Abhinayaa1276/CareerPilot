@@ -1,10 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_admin
+from app.api.deps import get_current_user, require_permission
 from app.core.database import get_db
 from app.models.skill import Skill, StudentSkill
+from app.models.user import User
 from app.schemas.career import SkillCreate, SkillOut
+from app.services.audit_service import record_admin_audit
 
 router = APIRouter()
 
@@ -15,11 +17,24 @@ def list_skills(db: Session = Depends(get_db)):
 
 
 @router.post("/", response_model=SkillOut, status_code=201)
-def create_skill(data: SkillCreate, db: Session = Depends(get_db), _=Depends(require_admin)):
+def create_skill(
+    data: SkillCreate,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_permission("content:write")),
+):
     if db.query(Skill).filter_by(name=data.name).first():
         raise HTTPException(409, "Skill already exists")
     item = Skill(**data.model_dump())
     db.add(item)
+    db.flush()
+    record_admin_audit(
+        db,
+        actor=actor,
+        action="create_skill",
+        target_type="skill",
+        target_id=item.id,
+        metadata={"name": item.name},
+    )
     db.commit()
     db.refresh(item)
     return item
@@ -30,24 +45,45 @@ def update_skill(
     skill_id: int,
     data: SkillCreate,
     db: Session = Depends(get_db),
-    _=Depends(require_admin),
+    actor: User = Depends(require_permission("content:write")),
 ):
     item = db.get(Skill, skill_id)
     if not item:
         raise HTTPException(404, "Skill not found")
     for key, value in data.model_dump().items():
         setattr(item, key, value)
+    record_admin_audit(
+        db,
+        actor=actor,
+        action="update_skill",
+        target_type="skill",
+        target_id=item.id,
+        metadata={"name": item.name},
+    )
     db.commit()
     db.refresh(item)
     return item
 
 
 @router.delete("/{skill_id}")
-def delete_skill(skill_id: int, db: Session = Depends(get_db), _=Depends(require_admin)):
+def delete_skill(
+    skill_id: int,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_permission("content:write")),
+):
     item = db.get(Skill, skill_id)
     if not item:
         raise HTTPException(404, "Skill not found")
+    name = item.name
     db.delete(item)
+    record_admin_audit(
+        db,
+        actor=actor,
+        action="delete_skill",
+        target_type="skill",
+        target_id=skill_id,
+        metadata={"name": name},
+    )
     db.commit()
     return {"message": "Skill deleted"}
 

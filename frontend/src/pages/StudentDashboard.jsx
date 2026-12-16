@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { Logo } from "../components/Logo";
 import { ProfileMenuButton } from "../components/ProfileMenuButton";
+import { SearchFilterInput } from "../components/SearchFilterInput";
 import { AdvancedChatbotPanel } from "../components/student/AdvancedChatbotPanel";
 import { BadgesShowcasePanel } from "../components/student/BadgesShowcasePanel";
 import { CareerRecommendationsPanel } from "../components/student/CareerRecommendationsPanel";
@@ -42,8 +43,16 @@ import {
   SkillAnalysisPanel,
   SkillDevelopmentPanel,
 } from "../components/student/SkillPanels";
+import { StudentSettingsPanel } from "../components/student/StudentSettingsPanel";
 import { useAuth } from "../context/AuthContext";
-import { badgesApi, careerRecommendationsApi, module2Api, studentApi } from "../services/api";
+import {
+  badgesApi,
+  careerRecommendationsApi,
+  module2Api,
+  settingsApi,
+  studentApi,
+} from "../services/api";
+import { applyThemePreference } from "../utils/theme";
 
 const SIDEBAR_ITEMS = [
   { id: "dashboard", label: "Career Overview", icon: LayoutDashboard },
@@ -129,6 +138,10 @@ export function StudentDashboard({ navigate }) {
   const [sendingChat, setSendingChat] = useState(false);
   const [codingQuestionTarget, setCodingQuestionTarget] = useState(null);
   const [badgeShowcase, setBadgeShowcase] = useState(null);
+  const [careerListSearch, setCareerListSearch] = useState("");
+  const [catalogSkillSearch, setCatalogSkillSearch] = useState("");
+  const [mySkillListSearch, setMySkillListSearch] = useState("");
+  const [progressResourceSearch, setProgressResourceSearch] = useState("");
 
   const showNotice = (msg) => {
     setNotice(msg);
@@ -212,6 +225,12 @@ export function StudentDashboard({ navigate }) {
       setResources(resList || []);
       setChatHistory(chats || []);
       if (badgeData) setBadgeShowcase(badgeData);
+      settingsApi
+        .getSettings()
+        .then((sRes) => {
+          if (sRes?.theme) applyThemePreference(sRes.theme);
+        })
+        .catch(() => {});
     } catch (err) {
       setError(err.message || "Unable to load student workspace.");
     } finally {
@@ -790,6 +809,7 @@ export function StudentDashboard({ navigate }) {
                 <JobPreparationPanel
                   jobs={jobRoles}
                   defaultRole={profile.target_job_role || profile.career_goal}
+                  profileDepartment={profile.department}
                   onGoalUpdated={(title) =>
                     setProfile((prev) => ({ ...prev, target_job_role: title, career_goal: title }))
                   }
@@ -801,6 +821,7 @@ export function StudentDashboard({ navigate }) {
               {activeTab === "exams" && (
                 <ExamPreparationPanel
                   exams={examsCatalog}
+                  profileDepartment={profile.department}
                   onOpenCodingIde={(questionId) => {
                     setCodingQuestionTarget(questionId);
                     setActiveTab("assessments");
@@ -1083,22 +1104,46 @@ export function StudentDashboard({ navigate }) {
                 </form>
               )}
 
-              {activeTab === "goals" && (
-                <div className="rounded-2xl border border-slate-200 bg-white p-6">
-                  <h2 className="font-display text-lg font-bold text-navy-900">Career Goals</h2>
-                  <p className="mt-1 text-sm text-slate-500">
-                    Current goal:{" "}
-                    <strong className="text-navy-900">
-                      {profile.career_goal || profile.target_job_role || "Not selected yet"}
-                    </strong>
-                  </p>
-                  <div className="mt-5 grid gap-4 sm:grid-cols-2">
-                    {careers.length === 0 ? (
-                      <p className="text-sm text-slate-500">
-                        No careers published by an administrator yet.
+              {activeTab === "goals" && (() => {
+                const filteredCareers = careers.filter((c) => {
+                  const q = careerListSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    c.title.toLowerCase().includes(q) ||
+                    (c.industry || "").toLowerCase().includes(q) ||
+                    (c.description || "").toLowerCase().includes(q)
+                  );
+                });
+                return (
+                <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-lg font-bold text-navy-900">Career Goals</h2>
+                      <p className="mt-1 text-sm text-slate-500">
+                        Current goal:{" "}
+                        <strong className="text-navy-900">
+                          {profile.career_goal || profile.target_job_role || "Not selected yet"}
+                        </strong>
+                      </p>
+                    </div>
+                    <SearchFilterInput
+                      value={careerListSearch}
+                      onChange={setCareerListSearch}
+                      placeholder="Search career goals..."
+                      resultCount={filteredCareers.length}
+                      totalCount={careers.length}
+                      className="sm:w-64"
+                    />
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {filteredCareers.length === 0 ? (
+                      <p className="text-sm text-slate-500 sm:col-span-2">
+                        {careers.length === 0
+                          ? "No careers published by an administrator yet."
+                          : "No career goals match your search."}
                       </p>
                     ) : (
-                      careers.map((career) => (
+                      filteredCareers.map((career) => (
                         <div
                           key={career.id}
                           className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50 p-4"
@@ -1128,22 +1173,48 @@ export function StudentDashboard({ navigate }) {
                     )}
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
-              {activeTab === "skills" && (
+              {activeTab === "skills" && (() => {
+                const filteredCatalogSkills = skills.filter((s) => {
+                  const q = catalogSkillSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    s.name.toLowerCase().includes(q) ||
+                    (s.category || "").toLowerCase().includes(q)
+                  );
+                });
+                const filteredMySkills = mySkills.filter((s) => {
+                  const q = mySkillListSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return s.name.toLowerCase().includes(q);
+                });
+                return (
                 <div className="grid gap-6 lg:grid-cols-2">
-                  <div className="rounded-2xl border border-slate-200 bg-white p-6">
-                    <h2 className="font-display text-base font-bold text-navy-900">
-                      Rate Catalog Skills (1–5)
-                    </h2>
-                    {skills.length === 0 ? (
-                      <p className="mt-3 text-sm text-slate-500">
-                        No skills added by admin yet. You can also list technical/non-technical
-                        skills in My Profile.
+                  <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <h2 className="font-display text-base font-bold text-navy-900">
+                        Rate Catalog Skills ({filteredCatalogSkills.length})
+                      </h2>
+                      <SearchFilterInput
+                        value={catalogSkillSearch}
+                        onChange={setCatalogSkillSearch}
+                        placeholder="Search catalog skills..."
+                        resultCount={filteredCatalogSkills.length}
+                        totalCount={skills.length}
+                        className="sm:w-52"
+                      />
+                    </div>
+                    {filteredCatalogSkills.length === 0 ? (
+                      <p className="text-sm text-slate-500">
+                        {skills.length === 0
+                          ? "No skills added by admin yet. You can also list technical/non-technical skills in My Profile."
+                          : "No catalog skills match your search."}
                       </p>
                     ) : (
-                      <ul className="mt-4 space-y-3">
-                        {skills.map((skill) => (
+                      <ul className="space-y-3 max-h-[28rem] overflow-y-auto pr-1">
+                        {filteredCatalogSkills.map((skill) => (
                           <li
                             key={skill.id}
                             className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50 px-4 py-3"
@@ -1185,17 +1256,29 @@ export function StudentDashboard({ navigate }) {
                     )}
                   </div>
 
-                  <div className="rounded-2xl border border-slate-200 bg-white p-6">
-                    <h2 className="font-display text-base font-bold text-navy-900">
-                      My Recorded Skills
-                    </h2>
-                    {mySkills.length === 0 ? (
-                      <p className="mt-3 text-sm text-slate-500">
-                        No rated catalog skills yet.
+                  <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <h2 className="font-display text-base font-bold text-navy-900">
+                        My Recorded Skills ({filteredMySkills.length})
+                      </h2>
+                      <SearchFilterInput
+                        value={mySkillListSearch}
+                        onChange={setMySkillListSearch}
+                        placeholder="Search recorded skills..."
+                        resultCount={filteredMySkills.length}
+                        totalCount={mySkills.length}
+                        className="sm:w-52"
+                      />
+                    </div>
+                    {filteredMySkills.length === 0 ? (
+                      <p className="text-sm text-slate-500">
+                        {mySkills.length === 0
+                          ? "No rated catalog skills yet."
+                          : "No recorded skills match your search."}
                       </p>
                     ) : (
-                      <ul className="mt-4 space-y-2.5">
-                        {mySkills.map((item) => (
+                      <ul className="space-y-2.5 max-h-[28rem] overflow-y-auto pr-1">
+                        {filteredMySkills.map((item) => (
                           <li
                             key={item.skill_id}
                             className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-4 py-2.5 text-sm"
@@ -1210,7 +1293,8 @@ export function StudentDashboard({ navigate }) {
                     )}
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
               {activeTab === "assessments" && (
                 <DailyAssessmentsPanel
@@ -1312,17 +1396,38 @@ export function StudentDashboard({ navigate }) {
                       </ul>
                     </div>
 
-                    <div className="rounded-2xl border border-slate-200 bg-white p-6">
-                      <h2 className="font-display text-base font-bold text-navy-900">
-                        Verified Learning Resources ({resources.length})
-                      </h2>
-                      <ul className="mt-4 space-y-2.5 max-h-80 overflow-y-auto pr-1">
-                        {resources.length === 0 ? (
+                    <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <h2 className="font-display text-base font-bold text-navy-900">
+                          Verified Learning Resources ({resources.length})
+                        </h2>
+                        <SearchFilterInput
+                          value={progressResourceSearch}
+                          onChange={setProgressResourceSearch}
+                          placeholder="Search resources..."
+                          className="sm:w-52"
+                        />
+                      </div>
+                      {(() => {
+                        const q = progressResourceSearch.trim().toLowerCase();
+                        const filteredProgressRes = resources.filter(
+                          (item) =>
+                            !q ||
+                            item.title.toLowerCase().includes(q) ||
+                            (item.resource_type || "").toLowerCase().includes(q) ||
+                            (item.related_branch || "").toLowerCase().includes(q) ||
+                            (item.topic || "").toLowerCase().includes(q)
+                        );
+                        return (
+                      <ul className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                        {filteredProgressRes.length === 0 ? (
                           <li className="text-sm text-slate-500">
-                            No learning resources published yet.
+                            {resources.length === 0
+                              ? "No learning resources published yet."
+                              : "No learning resources match your search."}
                           </li>
                         ) : (
-                          resources.map((item) => (
+                          filteredProgressRes.map((item) => (
                             <li
                               key={item.id}
                               className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 p-3"
@@ -1340,36 +1445,38 @@ export function StudentDashboard({ navigate }) {
                           ))
                         )}
                       </ul>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
               )}
 
               {activeTab === "settings" && (
-                <div className="max-w-xl rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
-                  <h2 className="font-display text-lg font-bold text-navy-900">
-                    Account Settings
-                  </h2>
-                  <p className="text-sm text-slate-600">
-                    Signed in as <strong>{profile.email}</strong> (Role: <strong>student</strong>).
-                  </p>
-                  <div className="flex flex-wrap gap-3 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => navigate("/forgot-password")}
-                      className="rounded-xl border border-blue-200 bg-royal-50 px-4 py-2 text-xs font-semibold text-royal-700 hover:bg-royal-100"
-                    >
-                      Reset Password via Email
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleLogout}
-                      className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
-                    >
-                      Logout
-                    </button>
-                  </div>
-                </div>
+                <StudentSettingsPanel
+                  profile={profile}
+                  onProfileUpdated={async (updated) => {
+                    if (updated) {
+                      setProfile((prev) => ({
+                        ...prev,
+                        full_name: updated.full_name ?? prev.full_name,
+                        department: updated.department ?? "",
+                        degree: updated.degree ?? "",
+                        specialization: updated.specialization ?? "",
+                        graduation_year: updated.graduation_year
+                          ? String(updated.graduation_year)
+                          : "",
+                        target_job_role: updated.target_job_role ?? "",
+                        career_goal: updated.career_goal ?? "",
+                      }));
+                    }
+                    await refreshStats();
+                  }}
+                  onOpenForgotPassword={() => navigate("/forgot-password")}
+                  onLogout={handleLogout}
+                  onNotify={showNotice}
+                  onError={setError}
+                />
               )}
             </>
           )}
