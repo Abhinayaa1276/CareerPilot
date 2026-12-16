@@ -141,6 +141,8 @@ def test_all_expected_tables_and_timestamps_exist():
         "job_role_skills",
         "student_career_preferences",
         "recommendation_snapshots",
+        "student_settings",
+        "support_tickets",
     }
     assert expected.issubset(tables)
     assert set(Base.metadata.tables.keys()) == expected

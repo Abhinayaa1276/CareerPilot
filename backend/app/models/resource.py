@@ -1,9 +1,10 @@
 """Learning resource ORM model."""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, ForeignKey, String, Text, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base, TimestampMixin
@@ -32,7 +33,12 @@ class LearningResource(TimestampMixin, Base):
         String(30), default="beginner", server_default=text("'beginner'"), index=True, nullable=False
     )
     provider: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    topic: Mapped[str | None] = mapped_column(String(120), index=True, nullable=True)
+    related_branch: Mapped[str | None] = mapped_column(String(40), index=True, nullable=True)
+    related_role: Mapped[str | None] = mapped_column(String(160), index=True, nullable=True)
+    related_exam: Mapped[str | None] = mapped_column(String(160), index=True, nullable=True)
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     skill: Mapped["Skill | None"] = relationship(back_populates="resources")

@@ -43,3 +43,4 @@ from app.models.career_recommendation import (
     RecommendationSnapshot,
     StudentCareerPreference,
 )
+from app.models.settings_support import StudentSettings, SupportTicket
