@@ -109,11 +109,15 @@ def test_all_expected_tables_and_timestamps_exist():
         "learning_resources",
         "progress",
         "revoked_tokens",
+        "email_verification_tokens",
+        "password_reset_tokens",
         "chat_messages",
+        "contact_inquiries",
     }
     assert expected.issubset(tables)
     assert set(Base.metadata.tables.keys()) == expected
 
     for table_name in expected:
         col_names = {col["name"] for col in inspector.get_columns(table_name)}
-        assert {"id", "created_at", "updated_at"}.issubset(col_names), f"Missing timestamps on {table_name}"
+        required_cols = {"id", "created_at"} if table_name == "contact_inquiries" else {"id", "created_at", "updated_at"}
+        assert required_cols.issubset(col_names), f"Missing timestamps on {table_name}"

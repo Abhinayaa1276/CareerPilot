@@ -7,9 +7,14 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.contact import router as contact_router
 from app.api.router import api_router
+from app.api.routes.module1_admin import router as module1_admin_router
+from app.api.routes.module1_auth import router as module1_auth_router
+from app.api.routes.module1_student import router as module1_student_router
+import app.models  # noqa: F401 - register all SQLAlchemy models
 from app.core.config import settings
-from app.core.database import check_database_health
+from app.core.database import Base, check_database_health, engine
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import RequestLoggingMiddleware, configure_logging
 
@@ -26,11 +31,16 @@ OPENAPI_TAGS = [
     {"name": "Learning Resources", "description": "Curated and recommended learning resources."},
     {"name": "Progress", "description": "Learning progress tracking and milestones."},
     {"name": "Career Chatbot", "description": "Conversational AI career guidance."},
+    {"name": "Contact", "description": "Contact Us inquiry submissions."},
+    {"name": "Module 1 Authentication", "description": "Student/admin login, registration, and password recovery."},
+    {"name": "Module 1 Student", "description": "Authenticated student profile and dashboard metrics."},
+    {"name": "Module 1 Admin", "description": "Admin student management and platform analytics."},
 ]
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    Base.metadata.create_all(bind=engine)
     logger.info(
         "application_startup name=%s env=%s db=%s",
         settings.APP_NAME,
@@ -54,11 +64,15 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
 register_exception_handlers(app)
+app.include_router(contact_router, prefix="/api")
+app.include_router(module1_auth_router, prefix="/api/auth")
+app.include_router(module1_student_router, prefix="/api/student")
+app.include_router(module1_admin_router, prefix="/api/admin")
 app.include_router(api_router, prefix="/api/v1")
 
 

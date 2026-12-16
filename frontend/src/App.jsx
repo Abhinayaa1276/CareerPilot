@@ -9,8 +9,12 @@ import { WhyChooseSection } from "./components/WhyChooseSection";
 import { CTASection } from "./components/CTASection";
 import { ContactSection } from "./components/ContactSection";
 import { Footer } from "./components/Footer";
-import { LoginPage } from "./pages/LoginPage";
-import { RegisterPage } from "./pages/RegisterPage";
+import { StudentLoginPage } from "./pages/StudentLoginPage";
+import { StudentRegisterPage } from "./pages/StudentRegisterPage";
+import { AdminLoginPage } from "./pages/AdminLoginPage";
+import { ForgotPasswordPage } from "./pages/ForgotPasswordPage";
+import { ResetPasswordPage } from "./pages/ResetPasswordPage";
+import { VerifyEmailPage } from "./pages/VerifyEmailPage";
 import { StudentDashboard } from "./pages/StudentDashboard";
 import { AdminDashboard } from "./pages/AdminDashboard";
 
@@ -37,9 +41,10 @@ function AppRouter() {
   const [path, setPath] = useState(() => window.location.pathname || "/");
 
   const navigate = useCallback((nextPath) => {
-    if (nextPath !== window.location.pathname) {
+    const cleanNext = nextPath.split("?")[0] || "/";
+    if (nextPath !== window.location.pathname + window.location.search) {
       window.history.pushState({}, "", nextPath);
-      setPath(nextPath);
+      setPath(cleanNext);
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
   }, []);
@@ -56,17 +61,24 @@ function AppRouter() {
 
     if (path === "/student/dashboard") {
       if (!isAuthenticated) {
-        navigate("/login");
+        navigate("/student-login");
       } else if (user?.role === "admin") {
         navigate("/admin/dashboard");
       }
     } else if (path === "/admin/dashboard") {
       if (!isAuthenticated) {
-        navigate("/login");
+        navigate("/admin-login");
       } else if (user?.role !== "admin") {
         navigate("/student/dashboard");
       }
-    } else if ((path === "/login" || path === "/register") && isAuthenticated) {
+    } else if (
+      (path === "/student-login" ||
+        path === "/student-register" ||
+        path === "/admin-login" ||
+        path === "/login" ||
+        path === "/register") &&
+      isAuthenticated
+    ) {
       navigate(user?.role === "admin" ? "/admin/dashboard" : "/student/dashboard");
     }
   }, [path, loading, isAuthenticated, user, navigate]);
@@ -79,11 +91,23 @@ function AppRouter() {
     );
   }
 
-  if (path === "/login") {
-    return <LoginPage navigate={navigate} />;
+  if (path === "/student-login" || path === "/login") {
+    return <StudentLoginPage navigate={navigate} />;
   }
-  if (path === "/register") {
-    return <RegisterPage navigate={navigate} />;
+  if (path === "/student-register" || path === "/register") {
+    return <StudentRegisterPage navigate={navigate} />;
+  }
+  if (path === "/admin-login") {
+    return <AdminLoginPage navigate={navigate} />;
+  }
+  if (path === "/forgot-password") {
+    return <ForgotPasswordPage navigate={navigate} />;
+  }
+  if (path === "/reset-password") {
+    return <ResetPasswordPage navigate={navigate} />;
+  }
+  if (path === "/verify-email") {
+    return <VerifyEmailPage navigate={navigate} />;
   }
   if (path === "/student/dashboard" && isAuthenticated && user?.role !== "admin") {
     return <StudentDashboard navigate={navigate} />;

@@ -29,42 +29,32 @@ export function AuthProvider({ children }) {
     restoreSession();
   }, [restoreSession]);
 
-  const login = useCallback(async ({ email, password, requiredRole }) => {
-    const data = await authApi.login({ email, password });
+  const loginStudent = useCallback(async ({ email, password, remember_me }) => {
+    const data = await authApi.loginStudent({ email, password, remember_me: Boolean(remember_me) });
     const token = data?.access_token;
     if (!token) {
       throw new Error("Authentication token was not returned.");
     }
-
     const currentUser = data.user || (await authApi.me(token));
-    if (requiredRole && currentUser?.role !== requiredRole) {
-      try {
-        await authApi.logout(token);
-      } catch {
-        // Ignore cleanup errors if token revocation fails
-      }
-      setStoredToken(null);
-      setUser(null);
-      throw new Error(
-        requiredRole === "admin"
-          ? "This account does not have administrator privileges."
-          : "Please sign in with a student account or switch to Admin Login."
-      );
-    }
-
-    setStoredToken(token);
+    setStoredToken(token, Boolean(remember_me));
     setUser(currentUser);
     return currentUser;
   }, []);
 
-  const registerStudent = useCallback(async ({ full_name, email, password }) => {
-    await authApi.registerStudent({ full_name, email, password });
-    const loginData = await authApi.login({ email, password });
-    const token = loginData?.access_token;
-    const currentUser = loginData?.user || (await authApi.me(token));
-    setStoredToken(token);
+  const loginAdmin = useCallback(async ({ email, password }) => {
+    const data = await authApi.loginAdmin({ email, password });
+    const token = data?.access_token;
+    if (!token) {
+      throw new Error("Authentication token was not returned.");
+    }
+    const currentUser = data.user || (await authApi.me(token));
+    setStoredToken(token, true);
     setUser(currentUser);
     return currentUser;
+  }, []);
+
+  const registerStudent = useCallback(async (payload) => {
+    return authApi.registerStudent(payload);
   }, []);
 
   const logout = useCallback(async () => {
@@ -74,7 +64,7 @@ export function AuthProvider({ children }) {
         await authApi.logout(token);
       }
     } catch {
-      // Clear local session even if backend is unreachable or token already expired
+      // Clear local session even if backend is unreachable or token expired
     } finally {
       setStoredToken(null);
       setUser(null);
@@ -87,7 +77,8 @@ export function AuthProvider({ children }) {
         user,
         loading,
         isAuthenticated: Boolean(user),
-        login,
+        loginStudent,
+        loginAdmin,
         registerStudent,
         logout,
       }}

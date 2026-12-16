@@ -1,4 +1,4 @@
-"""Authentication and authorization FastAPI dependencies."""
+"""Authentication and role-based authorization FastAPI dependencies."""
 from __future__ import annotations
 
 from fastapi import Depends, HTTPException
@@ -10,7 +10,7 @@ from app.core.security import decode_token_payload
 from app.models.revoked_token import RevokedToken
 from app.models.user import User
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/student/login")
 
 
 def get_current_token_payload(token: str = Depends(oauth2_scheme)) -> dict:
@@ -34,8 +34,16 @@ def get_current_user(
         raise HTTPException(status_code=401, detail="Invalid authentication subject")
 
     user = db.get(User, user_id)
-    if not user or not user.is_active:
-        raise HTTPException(status_code=401, detail="User not found or inactive")
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="User account is deactivated")
+    return user
+
+
+def require_student(user: User = Depends(get_current_user)) -> User:
+    if user.role != "student":
+        raise HTTPException(status_code=403, detail="Student access required")
     return user
 
 

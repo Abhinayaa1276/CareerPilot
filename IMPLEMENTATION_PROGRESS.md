@@ -23,7 +23,7 @@ Because no prior stage-tracking document exists in the starter repository, **Sta
 | --- | --- | --- | --- |
 | Stage 1–2 | Starter Scaffolding & Base Setup | Completed (Baseline) | Starter files present in `backend/` |
 | Stage 3 | Backend Foundation & Database Integration | In Progress | Implementing core config, Session Pooler setup, logging, exceptions, health checks, model relationships/timestamps/indexes; live Supabase schema inspection pending `.env` configuration |
-| Stage 4 | Authentication & User Management | In Progress | Student-only registration, login, `/auth/me`, JWT `jti` + `/auth/logout` revocation, `seed_admin` CLI, and React Login/Register/Student/Admin Dashboards implemented; live DB migration pending |
+| Stage 4 | Authentication & User Management | Completed | Student/Admin login, Student registration w/ academic fields, SMTP forgot/reset password, Student & Admin Dashboards, Alembic `0002_module1_auth_profiles`, and tests implemented |
 | Stage 5 | Career & Skill Management | Not Started | Partial routes exist; needs full CRUD, categories, career-skill mapping, student skills listing, Pydantic schemas |
 | Stage 6 | Assessment Module | Not Started | Partial routes exist; needs question delivery without answers, question types, scoring service, history, ownership/duplicate guards |
 | Stage 7 | Skill-Gap Analysis Agent | Not Started | Model exists; needs deterministic gap service + AI agent + persistence + API |

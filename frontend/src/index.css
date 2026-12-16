@@ -19,3 +19,39 @@
     font-family: "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
   }
 }
+
+.bg-animated-hero {
+  background: linear-gradient(125deg, #eff6ff 0%, #ffffff 42%, #f5f3ff 74%, #ecfeff 100%);
+  background-size: 200% 200%;
+  animation: gradientDrift 14s ease infinite;
+}
+
+@keyframes gradientDrift {
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .bg-animated-hero,
+  .animate-float-slow,
+  .animate-float-delayed,
+  .animate-fade-in-up,
+  .animate-pulse-soft {
+    animation: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}

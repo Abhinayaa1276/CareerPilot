@@ -6,11 +6,14 @@ import json
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from dotenv import load_dotenv
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 ENV_FILE_PATH = BACKEND_DIR / ".env"
+if ENV_FILE_PATH.exists():
+    load_dotenv(ENV_FILE_PATH, override=False)
 
 LOCAL_DB_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
@@ -31,6 +34,8 @@ def normalize_database_url(raw_url: str, default_ssl_mode: str = "require") -> s
         raise ValueError("DATABASE_URL must not be empty.")
 
     if url.startswith("sqlite"):
+        if url == "sqlite:///./careerpilot.db":
+            return f"sqlite:///{(BACKEND_DIR / 'careerpilot.db').as_posix()}"
         return url
 
     parts = urlsplit(url)
@@ -79,7 +84,7 @@ class Settings(BaseSettings):
     DEBUG: bool = False
     LOG_LEVEL: str = "INFO"
 
-    DATABASE_URL: str
+    DATABASE_URL: str = "sqlite:///./careerpilot.db"
     DB_POOL_SIZE: int = Field(default=5, ge=1, le=50)
     DB_MAX_OVERFLOW: int = Field(default=10, ge=0, le=100)
     DB_POOL_TIMEOUT: int = Field(default=30, ge=1, le=120)
@@ -88,11 +93,27 @@ class Settings(BaseSettings):
 
     SECRET_KEY: str = Field(default="change-this-development-secret", min_length=16)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=60, ge=5, le=10080)
+    REMEMBER_ME_EXPIRE_MINUTES: int = Field(default=60 * 24 * 7, ge=60, le=43200)
+    PASSWORD_RESET_EXPIRE_MINUTES: int = Field(default=15, ge=5, le=1440)
+    EMAIL_VERIFICATION_EXPIRE_MINUTES: int = Field(default=60 * 24, ge=15, le=10080)
+
+    FRONTEND_URL: str = "http://localhost:5173"
+    FRONTEND_BASE_URL: str = "http://localhost:5173"
+
+    SMTP_HOST: str | None = "smtp.gmail.com"
+    SMTP_PORT: int = Field(default=587, ge=1, le=65535)
+    SMTP_USER: str | None = None
+    SMTP_PASSWORD: str | None = None
+    SMTP_FROM_EMAIL: str | None = None
+    SMTP_FROM_NAME: str = "CareerPilot"
+    SMTP_USE_TLS: bool = True
+    SMTP_USE_SSL: bool = False
 
     CORS_ORIGINS: str = "http://localhost:3000,http://localhost:5173"
 
     OPENAI_API_KEY: str | None = None
     LLM_MODEL: str = "gpt-4o-mini"
+    LLM_BASE_URL: str | None = None
 
     LANGSMITH_TRACING: bool = False
     LANGSMITH_API_KEY: str | None = None
@@ -132,6 +153,10 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.APP_ENV.strip().lower() == "production"
+
+    @property
+    def frontend_origin(self) -> str:
+        return (self.FRONTEND_URL or self.FRONTEND_BASE_URL).strip().rstrip("/")
 
 
 settings = Settings()
