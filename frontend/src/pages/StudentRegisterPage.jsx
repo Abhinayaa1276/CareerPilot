@@ -91,7 +91,7 @@ export function StudentRegisterPage({ navigate }) {
       });
       window.sessionStorage.setItem(
         "careerpilot_auth_flash",
-        "Registration successful! Please check your email and verify your account before signing in."
+        "Registration successful! You can now sign in with your email and password."
       );
       navigate("/student-login");
     } catch (err) {

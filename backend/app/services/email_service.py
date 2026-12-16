@@ -1,20 +1,53 @@
 """Asynchronous Gmail SMTP email delivery service using aiosmtplib."""
 from __future__ import annotations
 
+import asyncio
 from email.message import EmailMessage
 import html
 import logging
+import smtplib
+import socket
 import ssl
 
 import aiosmtplib
+from dotenv import dotenv_values
 
-from app.core.config import settings
+from app.core.config import ENV_FILE_PATH, settings
 from app.core.exceptions import ExternalServiceError
 
 logger = logging.getLogger("careerpilot.email")
 
+_LAST_ENV_MTIME: float | None = (
+    ENV_FILE_PATH.stat().st_mtime if ENV_FILE_PATH.exists() else None
+)
+
+
+def _refresh_smtp_settings_if_env_changed() -> None:
+    """Reload SMTP and frontend URL settings if backend/.env was modified while running."""
+    global _LAST_ENV_MTIME
+    if not ENV_FILE_PATH.exists():
+        return
+    current_mtime = ENV_FILE_PATH.stat().st_mtime
+    if _LAST_ENV_MTIME is not None and current_mtime == _LAST_ENV_MTIME:
+        return
+
+    values = dotenv_values(ENV_FILE_PATH)
+    for key in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM_EMAIL", "SMTP_FROM_NAME", "FRONTEND_URL", "FRONTEND_BASE_URL"):
+        if key in values and values[key] is not None:
+            setattr(settings, key, values[key])
+    if values.get("SMTP_PORT"):
+        try:
+            settings.SMTP_PORT = int(values["SMTP_PORT"])
+        except ValueError:
+            pass
+    for bool_key in ("SMTP_USE_TLS", "SMTP_USE_SSL"):
+        if values.get(bool_key) is not None:
+            setattr(settings, bool_key, str(values[bool_key]).strip().lower() in {"1", "true", "yes"})
+    _LAST_ENV_MTIME = current_mtime
+
 
 def is_smtp_configured() -> bool:
+    _refresh_smtp_settings_if_env_changed()
     return bool(
         settings.SMTP_HOST
         and settings.SMTP_PORT
@@ -47,6 +80,46 @@ def _render_html_shell(title: str, body_html: str) -> str:
     """
 
 
+def _mask_email(email: str) -> str:
+    if "@" not in email:
+        return "***"
+    local, domain = email.split("@", 1)
+    if len(local) <= 2:
+        masked_local = local[0] + "*" * max(len(local) - 1, 1)
+    else:
+        masked_local = f"{local[:2]}***{local[-1]}"
+    return f"{masked_local}@{domain}"
+
+
+def _send_via_ipv4_smtp_sync(
+    msg: EmailMessage,
+    tls_context: ssl.SSLContext,
+    sender_email: str,
+    recipient_email: str,
+) -> None:
+    """Fallback SMTP sender forcing IPv4 resolution when IPv6 sockets drop on Windows."""
+    host = settings.SMTP_HOST or ""
+    ipv4 = socket.gethostbyname(host)
+    if settings.SMTP_USE_SSL:
+        with smtplib.SMTP_SSL(timeout=20, context=tls_context) as server:
+            server._host = host
+            server.connect(ipv4, settings.SMTP_PORT)
+            server._host = host
+            server.ehlo()
+            server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+            server.send_message(msg, from_addr=sender_email, to_addrs=[recipient_email])
+    else:
+        with smtplib.SMTP(timeout=20) as server:
+            server.connect(ipv4, settings.SMTP_PORT)
+            server._host = host
+            server.ehlo()
+            if settings.SMTP_USE_TLS:
+                server.starttls(context=tls_context)
+                server.ehlo()
+            server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+            server.send_message(msg, from_addr=sender_email, to_addrs=[recipient_email])
+
+
 async def _send_email(recipient_email: str, subject: str, plain_body: str, html_body: str) -> None:
     if not is_smtp_configured():
         raise ExternalServiceError(
@@ -54,32 +127,74 @@ async def _send_email(recipient_email: str, subject: str, plain_body: str, html_
             "and SMTP_FROM_EMAIL in backend/.env."
         )
 
-    from_email = settings.SMTP_FROM_EMAIL or settings.SMTP_USER
+    target_email = (recipient_email or "").strip()
+    if not target_email or "@" not in target_email:
+        raise ValueError("A valid registered user recipient email address is required.")
+
+    # Always use SMTP_USER as the authenticated SMTP sender; never use it as fallback recipient
+    sender_email = (settings.SMTP_USER or settings.SMTP_FROM_EMAIL or "").strip()
     msg = EmailMessage()
     msg["Subject"] = subject
-    msg["From"] = f"{settings.SMTP_FROM_NAME} <{from_email}>"
-    msg["To"] = recipient_email
+    msg["From"] = f"{settings.SMTP_FROM_NAME} <{sender_email}>"
+    msg["To"] = target_email
     msg.set_content(plain_body)
     msg.add_alternative(html_body, subtype="html")
 
     tls_context = ssl.create_default_context()
     try:
-        await aiosmtplib.send(
-            msg,
-            hostname=settings.SMTP_HOST,
-            port=settings.SMTP_PORT,
-            username=settings.SMTP_USER,
-            password=settings.SMTP_PASSWORD,
-            start_tls=settings.SMTP_USE_TLS and not settings.SMTP_USE_SSL,
-            use_tls=settings.SMTP_USE_SSL,
-            tls_context=tls_context,
-            timeout=20,
+        try:
+            await aiosmtplib.send(
+                msg,
+                sender=sender_email,
+                recipients=[target_email],
+                hostname=settings.SMTP_HOST,
+                port=settings.SMTP_PORT,
+                username=settings.SMTP_USER,
+                password=settings.SMTP_PASSWORD,
+                start_tls=settings.SMTP_USE_TLS and not settings.SMTP_USE_SSL,
+                use_tls=settings.SMTP_USE_SSL,
+                tls_context=tls_context,
+                timeout=20,
+            )
+        except (
+            aiosmtplib.SMTPConnectError,
+            aiosmtplib.SMTPServerDisconnected,
+            aiosmtplib.SMTPTimeoutError,
+            OSError,
+        ):
+            # Retry once over explicit IPv4 if Windows IPv6 connection drops or times out
+            await asyncio.to_thread(
+                _send_via_ipv4_smtp_sync,
+                msg,
+                tls_context,
+                sender_email,
+                target_email,
+            )
+        logger.info("smtp_email_sent recipient=%s subject=%s", _mask_email(target_email), subject)
+    except aiosmtplib.SMTPResponseException as exc:
+        logger.error(
+            "smtp_email_failed recipient=%s error=%s code=%s",
+            _mask_email(target_email),
+            exc.__class__.__name__,
+            exc.code,
         )
-        logger.info("smtp_email_sent recipient=%s subject=%s", recipient_email, subject)
-    except Exception as exc:
-        logger.error("smtp_email_failed recipient=%s error=%s", recipient_email, exc.__class__.__name__)
         raise ExternalServiceError(
-            "Unable to deliver email via Gmail SMTP. Verify SMTP_USER, 16-char Gmail App Password, and network connectivity."
+            f"Gmail SMTP rejected the request (SMTP {exc.code}). Verify SMTP_USER and that SMTP_PASSWORD is a valid 16-character Google App Password."
+        )
+    except smtplib.SMTPResponseException as exc:
+        logger.error(
+            "smtp_email_failed recipient=%s error=%s code=%s",
+            _mask_email(target_email),
+            exc.__class__.__name__,
+            exc.smtp_code,
+        )
+        raise ExternalServiceError(
+            f"Gmail SMTP rejected the request (SMTP {exc.smtp_code}). Verify SMTP_USER and that SMTP_PASSWORD is a valid 16-character Google App Password."
+        )
+    except Exception as exc:
+        logger.error("smtp_email_failed recipient=%s error=%s", _mask_email(target_email), exc.__class__.__name__)
+        raise ExternalServiceError(
+            f"Unable to deliver email via Gmail SMTP ({exc.__class__.__name__}). Verify SMTP_USER, 16-char Gmail App Password, and network connectivity."
         )
 
 
@@ -160,9 +275,11 @@ async def send_password_reset_email(
 async def send_password_reset_confirmation_email(
     recipient_email: str,
     recipient_name: str,
+    role: str = "student",
 ) -> None:
     safe_name = html.escape(recipient_name)
-    login_link = f"{settings.frontend_origin}/student-login"
+    login_path = "/admin-login" if role == "admin" else "/student-login"
+    login_link = f"{settings.frontend_origin}{login_path}"
     safe_login = html.escape(login_link, quote=True)
     plain_body = (
         f"Hello {recipient_name},\n\n"

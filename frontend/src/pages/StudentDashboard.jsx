@@ -1,16 +1,18 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  BarChart3,
+  Award,
+  BookOpen,
   Bot,
+  Briefcase,
   CheckCircle2,
   ClipboardCheck,
   Compass,
+  GraduationCap,
+  HelpCircle,
   LayoutDashboard,
-  Layers,
   LogOut,
   Map,
   Menu,
-  Plus,
   Send,
   Settings,
   Target,
@@ -19,25 +21,52 @@ import {
   X,
 } from "lucide-react";
 import { Logo } from "../components/Logo";
+import { ProfileMenuButton } from "../components/ProfileMenuButton";
+import { AdvancedChatbotPanel } from "../components/student/AdvancedChatbotPanel";
+import { BadgesShowcasePanel } from "../components/student/BadgesShowcasePanel";
+import { CareerRecommendationsPanel } from "../components/student/CareerRecommendationsPanel";
+import {
+  ExamPreparationPanel,
+  JobPreparationPanel,
+} from "../components/student/JobExamPrepPanels";
+import {
+  MultiAgentOrchestratorPanel,
+  ProgressTrackingPanel,
+} from "../components/student/ProgressOrchestratorPanels";
+import {
+  DailyAssessmentsPanel,
+  DailyQuizzesPanel,
+  PersonalizedRoadmapPanel,
+} from "../components/student/RoadmapQuizAssessmentPanels";
+import {
+  SkillAnalysisPanel,
+  SkillDevelopmentPanel,
+} from "../components/student/SkillPanels";
 import { useAuth } from "../context/AuthContext";
-import { studentApi } from "../services/api";
+import { badgesApi, careerRecommendationsApi, module2Api, studentApi } from "../services/api";
 
 const SIDEBAR_ITEMS = [
-  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { id: "dashboard", label: "Career Overview", icon: LayoutDashboard },
+  { id: "recommendations", label: "Career Recommendations", icon: Compass },
   { id: "profile", label: "My Profile", icon: User },
-  { id: "goals", label: "Career Goals", icon: Compass },
-  { id: "skills", label: "My Skills", icon: Layers },
-  { id: "assessments", label: "Skill Assessment", icon: ClipboardCheck },
-  { id: "gaps", label: "Skill Gap Analysis", icon: Target },
-  { id: "roadmap", label: "Learning Roadmap", icon: Map },
-  { id: "chatbot", label: "AI Career Chatbot", icon: Bot },
+  { id: "badges", label: "Achievement Badges", icon: Award },
+  { id: "jobs", label: "Job Preparation", icon: Briefcase },
+  { id: "exams", label: "Exam Preparation", icon: GraduationCap },
+  { id: "gaps", label: "Skill Analysis", icon: Target },
+  { id: "skill_dev", label: "Skill Development", icon: BookOpen },
+  { id: "roadmap", label: "Personalized Roadmap", icon: Map },
+  { id: "assessments", label: "Daily Assessments", icon: ClipboardCheck },
+  { id: "quizzes", label: "Daily Quizzes", icon: HelpCircle },
   { id: "progress", label: "Progress Tracking", icon: TrendingUp },
+  { id: "chatbot", label: "AI Career Chatbot", icon: Bot },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
 export function StudentDashboard({ navigate }) {
   const { user, logout } = useAuth();
-  const [activeTab, setActiveTab] = useState("dashboard");
+  const [activeTab, setActiveTab] = useState(
+    () => new URLSearchParams(window.location.search).get("tab") || "dashboard"
+  );
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -62,19 +91,25 @@ export function StudentDashboard({ navigate }) {
     university: "",
     degree: "",
     department: "",
+    specialization: "",
     academic_year: "",
     graduation_year: "",
     cgpa: "",
     interests: "",
     career_goal: "",
     target_job_role: "",
+    preferred_domain: "",
+    skill_level: "Beginner",
     technical_skills: "",
     non_technical_skills: "",
     bio: "",
   });
+  const [careerOverviewRec, setCareerOverviewRec] = useState(null);
 
   const [careers, setCareers] = useState([]);
   const [skills, setSkills] = useState([]);
+  const [jobRoles, setJobRoles] = useState([]);
+  const [examsCatalog, setExamsCatalog] = useState([]);
   const [mySkills, setMySkills] = useState([]);
   const [assessments, setAssessments] = useState([]);
   const [attempts, setAttempts] = useState([]);
@@ -92,6 +127,8 @@ export function StudentDashboard({ navigate }) {
   const [newProgress, setNewProgress] = useState({ activity: "", progress_percent: "25" });
   const [chatInput, setChatInput] = useState("");
   const [sendingChat, setSendingChat] = useState(false);
+  const [codingQuestionTarget, setCodingQuestionTarget] = useState(null);
+  const [badgeShowcase, setBadgeShowcase] = useState(null);
 
   const showNotice = (msg) => {
     setNotice(msg);
@@ -114,6 +151,11 @@ export function StudentDashboard({ navigate }) {
         progList,
         resList,
         chats,
+        m2Jobs,
+        m2Exams,
+        m2Skills,
+        badgeData,
+        recOverview,
       ] = await Promise.all([
         studentApi.getDashboardStats(),
         studentApi.getProfile(),
@@ -126,6 +168,11 @@ export function StudentDashboard({ navigate }) {
         studentApi.listMyProgress(),
         studentApi.listResources(),
         studentApi.getChatHistory(),
+        module2Api.listJobs({ include_all: true }).catch(() => []),
+        module2Api.listExams().catch(() => []),
+        module2Api.listSkills().catch(() => []),
+        badgesApi.getMyBadges().catch(() => null),
+        careerRecommendationsApi.getRecommendations().catch(() => null),
       ]);
 
       if (summary) setStats(summary);
@@ -138,19 +185,25 @@ export function StudentDashboard({ navigate }) {
           university: prof.university || "",
           degree: prof.degree || "",
           department: prof.department || "",
+          specialization: prof.specialization || "",
           academic_year: prof.academic_year || "",
           graduation_year: prof.graduation_year ? String(prof.graduation_year) : "",
           cgpa: prof.cgpa !== null && prof.cgpa !== undefined ? String(prof.cgpa) : "",
           interests: prof.interests || "",
           career_goal: prof.career_goal || "",
           target_job_role: prof.target_job_role || "",
+          preferred_domain: prof.preferred_domain || "",
+          skill_level: prof.skill_level || "Beginner",
           technical_skills: prof.technical_skills || "",
           non_technical_skills: prof.non_technical_skills || "",
           bio: prof.bio || "",
         });
       }
+      if (recOverview) setCareerOverviewRec(recOverview);
       setCareers(carList || []);
-      setSkills(skillList || []);
+      setSkills(m2Skills?.length ? m2Skills : skillList || []);
+      setJobRoles(m2Jobs || []);
+      setExamsCatalog(m2Exams || []);
       setMySkills(mineSkills || []);
       setAssessments(assessList || []);
       setAttempts(attemptList || []);
@@ -158,6 +211,7 @@ export function StudentDashboard({ navigate }) {
       setProgressEntries(progList || []);
       setResources(resList || []);
       setChatHistory(chats || []);
+      if (badgeData) setBadgeShowcase(badgeData);
     } catch (err) {
       setError(err.message || "Unable to load student workspace.");
     } finally {
@@ -171,8 +225,21 @@ export function StudentDashboard({ navigate }) {
 
   const refreshStats = async () => {
     try {
-      const summary = await studentApi.getDashboardStats();
+      const [summary, bData, recData, mineSkills] = await Promise.all([
+        studentApi.getDashboardStats(),
+        badgesApi.getMyBadges().catch(() => null),
+        careerRecommendationsApi.getRecommendations().catch(() => null),
+        studentApi.listMySkills().catch(() => null),
+      ]);
       if (summary) setStats(summary);
+      if (recData) setCareerOverviewRec(recData);
+      if (mineSkills) setMySkills(mineSkills);
+      if (bData) {
+        setBadgeShowcase(bData);
+        if (bData.newly_unlocked?.length > 0) {
+          showNotice(`Achievement Unlocked! ${bData.newly_unlocked.length} new badge(s) earned.`);
+        }
+      }
     } catch {
       // Ignore silent stat refresh error
     }
@@ -194,20 +261,33 @@ export function StudentDashboard({ navigate }) {
         university: profile.university.trim() || null,
         degree: profile.degree.trim() || null,
         department: profile.department.trim() || null,
+        specialization: profile.specialization.trim() || null,
         academic_year: profile.academic_year.trim() || null,
         graduation_year: profile.graduation_year ? Number(profile.graduation_year) : null,
         cgpa: profile.cgpa !== "" ? Number(profile.cgpa) : null,
         interests: profile.interests.trim() || null,
         career_goal: profile.career_goal.trim() || null,
         target_job_role: profile.target_job_role.trim() || null,
+        preferred_domain: profile.preferred_domain.trim() || null,
+        skill_level: profile.skill_level || "Beginner",
         technical_skills: profile.technical_skills.trim() || null,
         non_technical_skills: profile.non_technical_skills.trim() || null,
         bio: profile.bio.trim() || null,
       });
       if (updated) {
+        const [updatedMine, updatedSkillsCatalog, updatedRoadmaps] = await Promise.all([
+          studentApi.listMySkills().catch(() => null),
+          module2Api.listSkills().catch(() => null),
+          module2Api.listRoadmaps().catch(() => null),
+        ]);
+        if (updatedMine) setMySkills(updatedMine);
+        if (updatedSkillsCatalog?.length) setSkills(updatedSkillsCatalog);
+        if (updatedRoadmaps) setRoadmaps(updatedRoadmaps);
         await refreshStats();
       }
-      showNotice("Student profile saved to SQLite.");
+      showNotice(
+        "Student profile saved. Skills synced to Skill Analysis & personalized Roadmap ready."
+      );
     } catch (err) {
       setError(err.message || "Failed to save profile.");
     }
@@ -349,34 +429,34 @@ export function StudentDashboard({ navigate }) {
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
-      {/* Mobile Sidebar Backdrop */}
+      {/* Sidebar Drawer Backdrop */}
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-40 bg-navy-950/40 lg:hidden"
+          className="fixed inset-0 z-40 bg-navy-950/40 backdrop-blur-[1px] transition-opacity"
           onClick={() => setSidebarOpen(false)}
         />
       )}
 
-      {/* Responsive Sidebar */}
+      {/* Collapsible Navigation Drawer (opened from top-left menu icon) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-slate-200 flex flex-col justify-between transition-transform duration-300 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 w-72 bg-white border-r border-slate-200 shadow-2xl flex flex-col justify-between transition-transform duration-300 ease-out ${
           sidebarOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
-        <div>
-          <div className="flex h-16 items-center justify-between border-b border-slate-100 px-5">
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="flex h-16 shrink-0 items-center justify-between border-b border-slate-100 px-5">
             <Logo onClick={() => navigate("/")} />
             <button
               type="button"
               onClick={() => setSidebarOpen(false)}
-              className="lg:hidden rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-navy-900 transition-colors"
               aria-label="Close sidebar"
             >
               <X className="h-5 w-5" />
             </button>
           </div>
 
-          <nav className="p-3 space-y-1 overflow-y-auto" aria-label="Student Sidebar">
+          <nav className="flex-1 p-3 space-y-1 overflow-y-auto" aria-label="Student Sidebar">
             {SIDEBAR_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -420,30 +500,35 @@ export function StudentDashboard({ navigate }) {
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => setSidebarOpen(true)}
-              className="lg:hidden rounded-xl border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"
-              aria-label="Open sidebar"
+              onClick={() => setSidebarOpen((prev) => !prev)}
+              className="rounded-xl border border-slate-200 bg-white p-2 text-slate-700 hover:border-royal-300 hover:bg-royal-50 hover:text-royal-700 transition-colors"
+              aria-label="Toggle navigation menu"
+              aria-expanded={sidebarOpen}
             >
               <Menu className="h-5 w-5" />
             </button>
-            <h1 className="font-display text-lg font-bold text-navy-900">
+            <div className="hidden sm:block">
+              <Logo onClick={() => setActiveTab("dashboard")} />
+            </div>
+            <span className="hidden sm:inline-block h-5 w-px bg-slate-200 mx-1" aria-hidden="true" />
+            <h1 className="font-display text-base sm:text-lg font-bold text-navy-900">
               {SIDEBAR_ITEMS.find((i) => i.id === activeTab)?.label || "Student Dashboard"}
             </h1>
           </div>
 
           <div className="flex items-center gap-3">
-            <div className="hidden sm:block text-right">
-              <p className="text-xs font-semibold text-navy-900">{profile.full_name || user?.full_name}</p>
-              <p className="text-[11px] text-slate-500">{profile.department || "Student"}</p>
-            </div>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Logout
-            </button>
+            <ProfileMenuButton
+              name={profile.full_name || user?.full_name}
+              subtitle={profile.department || profile.target_job_role || "Student Profile"}
+              email={profile.email || user?.email}
+              role="student"
+              badgeSummary={badgeShowcase}
+              onOpenProfile={() => setActiveTab("profile")}
+              onOpenBadges={() => setActiveTab("badges")}
+              onOpenDashboard={() => setActiveTab("dashboard")}
+              onOpenSettings={() => setActiveTab("settings")}
+              onLogout={handleLogout}
+            />
           </div>
         </header>
 
@@ -544,11 +629,27 @@ export function StudentDashboard({ navigate }) {
                       <div className="mt-4 grid gap-3 sm:grid-cols-2">
                         <button
                           type="button"
-                          onClick={() => setActiveTab("profile")}
+                          onClick={() => setActiveTab("jobs")}
                           className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-left hover:border-royal-300 hover:bg-royal-50/40"
                         >
-                          <p className="text-sm font-semibold text-navy-900">Update Profile</p>
-                          <p className="mt-1 text-xs text-slate-500">Edit academic &amp; skill details</p>
+                          <p className="text-sm font-semibold text-navy-900">Job Preparation</p>
+                          <p className="mt-1 text-xs text-slate-500">Explore 15 tech roles &amp; plans</p>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("quizzes")}
+                          className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-left hover:border-royal-300 hover:bg-royal-50/40"
+                        >
+                          <p className="text-sm font-semibold text-navy-900">Daily Quiz</p>
+                          <p className="mt-1 text-xs text-slate-500">Practice today&apos;s randomized quiz</p>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("gaps")}
+                          className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-left hover:border-royal-300 hover:bg-royal-50/40"
+                        >
+                          <p className="text-sm font-semibold text-navy-900">Skill Analysis</p>
+                          <p className="mt-1 text-xs text-slate-500">Compare skills &amp; gaps</p>
                         </button>
                         <button
                           type="button"
@@ -556,12 +657,173 @@ export function StudentDashboard({ navigate }) {
                           className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-left hover:border-royal-300 hover:bg-royal-50/40"
                         >
                           <p className="text-sm font-semibold text-navy-900">AI Career Chatbot</p>
-                          <p className="mt-1 text-xs text-slate-500">Ask Gemini-powered guidance</p>
+                          <p className="mt-1 text-xs text-slate-500">Ask multi-agent guidance</p>
                         </button>
                       </div>
                     </div>
                   </div>
+
+                  <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div>
+                      <h3 className="font-display text-base font-bold text-navy-900 flex items-center gap-2">
+                        <Award className="h-5 w-5 text-amber-500" />
+                        Achievement Badges ({badgeShowcase?.earned_count || 0}/{badgeShowcase?.total_count || 18} Unlocked)
+                      </h3>
+                      <div className="mt-2.5 flex flex-wrap gap-2">
+                        {(badgeShowcase?.badges || [])
+                          .filter((b) => b.earned)
+                          .slice(0, 5)
+                          .map((b) => (
+                            <span
+                              key={b.code}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900"
+                            >
+                              <Award className="h-3.5 w-3.5 text-amber-600" />
+                              {b.title}
+                            </span>
+                          ))}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("badges")}
+                      className="shrink-0 rounded-xl border border-royal-200 bg-royal-50 px-4 py-2 text-xs font-semibold text-royal-700 hover:bg-royal-100"
+                    >
+                      View All {badgeShowcase?.total_count || 18} Badges →
+                    </button>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <div>
+                        <h3 className="font-display text-base font-bold text-navy-900 flex items-center gap-2">
+                          <Compass className="h-5 w-5 text-royal-600" />
+                          Your Career Recommendations
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {careerOverviewRec?.career_readiness?.recommendation_summary ||
+                            "Personalized job roles, missing skills, and readiness tailored to your branch."}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("recommendations")}
+                        className="shrink-0 rounded-xl bg-royal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-royal-700"
+                      >
+                        Explore Opportunities →
+                      </button>
+                    </div>
+
+                    {careerOverviewRec?.recommended_job_roles?.length > 0 && (
+                      <div className="grid gap-3 md:grid-cols-3">
+                        {careerOverviewRec.recommended_job_roles.slice(0, 3).map((recRole) => (
+                          <div
+                            key={recRole.id}
+                            className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between gap-2"
+                          >
+                            <div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-semibold text-royal-700">
+                                  {recRole.category}
+                                </span>
+                                <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+                                  {recRole.skill_match_percent}% match
+                                </span>
+                              </div>
+                              <p className="mt-1 font-display text-sm font-bold text-navy-900">
+                                {recRole.title}
+                              </p>
+                              <p className="mt-1 text-[11px] text-slate-500 line-clamp-2">
+                                {recRole.missing_skills?.length
+                                  ? `Learn next: ${recRole.missing_skills.slice(0, 3).join(", ")}`
+                                  : "Strong skill coverage ready for mock interviews."}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <MultiAgentOrchestratorPanel
+                    defaultRole={profile.target_job_role || profile.career_goal}
+                    onWorkspaceRefresh={refreshStats}
+                    onError={setError}
+                  />
                 </div>
+              )}
+
+              {activeTab === "recommendations" && (
+                <CareerRecommendationsPanel
+                  profileDepartment={profile.department}
+                  onGoalUpdated={async (title, domain) => {
+                    setProfile((prev) => ({
+                      ...prev,
+                      target_job_role: title,
+                      career_goal: prev.career_goal || `Become a ${title}`,
+                      preferred_domain: domain || prev.preferred_domain,
+                    }));
+                    const [updatedMine, updatedRoadmaps] = await Promise.all([
+                      studentApi.listMySkills().catch(() => null),
+                      module2Api.listRoadmaps().catch(() => null),
+                    ]);
+                    if (updatedMine) setMySkills(updatedMine);
+                    if (updatedRoadmaps) setRoadmaps(updatedRoadmaps);
+                  }}
+                  onOpenProfile={() => setActiveTab("profile")}
+                  onOpenTab={(tabId) => setActiveTab(tabId)}
+                  onStatsRefresh={refreshStats}
+                  onNotify={showNotice}
+                  onError={setError}
+                />
+              )}
+
+              {activeTab === "badges" && (
+                <BadgesShowcasePanel
+                  showcase={badgeShowcase}
+                  loading={loading}
+                  onRefresh={refreshStats}
+                />
+              )}
+
+              {activeTab === "jobs" && (
+                <JobPreparationPanel
+                  jobs={jobRoles}
+                  defaultRole={profile.target_job_role || profile.career_goal}
+                  onGoalUpdated={(title) =>
+                    setProfile((prev) => ({ ...prev, target_job_role: title, career_goal: title }))
+                  }
+                  onNotify={showNotice}
+                  onError={setError}
+                />
+              )}
+
+              {activeTab === "exams" && (
+                <ExamPreparationPanel
+                  exams={examsCatalog}
+                  onOpenCodingIde={(questionId) => {
+                    setCodingQuestionTarget(questionId);
+                    setActiveTab("assessments");
+                  }}
+                  onNotify={showNotice}
+                  onError={setError}
+                />
+              )}
+
+              {activeTab === "skill_dev" && (
+                <SkillDevelopmentPanel
+                  skillsCatalog={skills}
+                  onNotify={showNotice}
+                  onError={setError}
+                />
+              )}
+
+              {activeTab === "quizzes" && (
+                <DailyQuizzesPanel
+                  onStatsRefresh={refreshStats}
+                  onNotify={showNotice}
+                  onError={setError}
+                />
               )}
 
               {activeTab === "profile" && (
@@ -637,11 +899,26 @@ export function StudentDashboard({ navigate }) {
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-semibold text-slate-600">Department</label>
+                        <label className="block text-xs font-semibold text-slate-600">
+                          Department / Branch (CSE, IT, ECE, EEE, ME, CE, AIML)
+                        </label>
                         <input
                           type="text"
                           value={profile.department}
                           onChange={(e) => setProfile({ ...profile, department: e.target.value })}
+                          placeholder="e.g. CSE, ECE, EEE, Mechanical, Civil, AIML"
+                          className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-royal-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600">
+                          Specialization
+                        </label>
+                        <input
+                          type="text"
+                          value={profile.specialization}
+                          onChange={(e) => setProfile({ ...profile, specialization: e.target.value })}
+                          placeholder="e.g. Embedded Systems, Data Engineering, Cloud"
                           className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-royal-500 focus:outline-none"
                         />
                       </div>
@@ -702,6 +979,36 @@ export function StudentDashboard({ navigate }) {
                           placeholder="Backend Software Engineer"
                           className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-royal-500 focus:outline-none"
                         />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600">
+                          Preferred Domain
+                        </label>
+                        <input
+                          type="text"
+                          value={profile.preferred_domain}
+                          onChange={(e) =>
+                            setProfile({ ...profile, preferred_domain: e.target.value })
+                          }
+                          placeholder="Software, Embedded Systems, Data Analytics, CAD"
+                          className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-royal-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600">
+                          Current Skill Level
+                        </label>
+                        <select
+                          value={profile.skill_level}
+                          onChange={(e) =>
+                            setProfile({ ...profile, skill_level: e.target.value })
+                          }
+                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm focus:border-royal-500 focus:outline-none"
+                        >
+                          <option value="Beginner">Beginner</option>
+                          <option value="Intermediate">Intermediate</option>
+                          <option value="Advanced">Advanced</option>
+                        </select>
                       </div>
                       <div>
                         <label className="block text-xs font-semibold text-slate-600">
@@ -906,394 +1213,134 @@ export function StudentDashboard({ navigate }) {
               )}
 
               {activeTab === "assessments" && (
-                <div className="space-y-6">
-                  {activeAssessment ? (
-                    <form
-                      onSubmit={handleSubmitAssessment}
-                      className="rounded-2xl border border-slate-200 bg-white p-6 space-y-5"
-                    >
-                      <div className="flex items-center justify-between">
-                        <h2 className="font-display text-lg font-bold text-navy-900">
-                          {activeAssessment.title}
-                        </h2>
-                        <button
-                          type="button"
-                          onClick={() => setActiveAssessment(null)}
-                          className="text-xs font-semibold text-slate-500 hover:text-navy-900"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                      {questions.length === 0 ? (
-                        <p className="text-sm text-slate-500">
-                          No questions added to this assessment yet.
-                        </p>
-                      ) : (
-                        questions.map((q, idx) => (
-                          <div
-                            key={q.id}
-                            className="rounded-xl border border-slate-100 bg-slate-50 p-4 space-y-2"
-                          >
-                            <p className="text-sm font-semibold text-navy-900">
-                              {idx + 1}. {q.question}
-                            </p>
-                            {q.options?.length > 0 ? (
-                              <div className="space-y-1.5">
-                                {q.options.map((opt) => (
-                                  <label
-                                    key={opt}
-                                    className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer"
-                                  >
-                                    <input
-                                      type="radio"
-                                      name={`q_${q.id}`}
-                                      value={opt}
-                                      checked={answers[q.id] === opt}
-                                      onChange={() =>
-                                        setAnswers((prev) => ({ ...prev, [q.id]: opt }))
-                                      }
-                                    />
-                                    {opt}
-                                  </label>
-                                ))}
-                              </div>
-                            ) : (
-                              <input
-                                type="text"
-                                value={answers[q.id] || ""}
-                                onChange={(e) =>
-                                  setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
-                                }
-                                placeholder="Type your answer"
-                                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-                              />
-                            )}
-                          </div>
-                        ))
-                      )}
-                      {questions.length > 0 && (
-                        <button
-                          type="submit"
-                          className="rounded-xl bg-royal-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-royal-700"
-                        >
-                          Submit Assessment
-                        </button>
-                      )}
-                    </form>
-                  ) : (
-                    <div className="grid gap-6 lg:grid-cols-2">
-                      <div className="rounded-2xl border border-slate-200 bg-white p-6">
-                        <h2 className="font-display text-base font-bold text-navy-900">
-                          Available Skill Assessments
-                        </h2>
-                        {assessments.length === 0 ? (
-                          <p className="mt-3 text-sm text-slate-500">
-                            No assessments published yet.
-                          </p>
-                        ) : (
-                          <ul className="mt-4 space-y-3">
-                            {assessments.map((a) => (
-                              <li
-                                key={a.id}
-                                className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50 p-4"
-                              >
-                                <div>
-                                  <p className="text-sm font-bold text-navy-900">{a.title}</p>
-                                  {a.description && (
-                                    <p className="mt-0.5 text-xs text-slate-500">{a.description}</p>
-                                  )}
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenAssessment(a)}
-                                  className="rounded-lg bg-royal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-royal-700"
-                                >
-                                  Start
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-
-                      <div className="rounded-2xl border border-slate-200 bg-white p-6">
-                        <h2 className="font-display text-base font-bold text-navy-900">
-                          Assessment History
-                        </h2>
-                        {attempts.length === 0 ? (
-                          <p className="mt-3 text-sm text-slate-500">No attempts submitted yet.</p>
-                        ) : (
-                          <ul className="mt-4 space-y-2.5">
-                            {attempts.map((att) => (
-                              <li
-                                key={att.id}
-                                className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-4 py-2.5 text-sm"
-                              >
-                                <span className="font-medium text-navy-900">
-                                  Assessment #{att.assessment_id}
-                                </span>
-                                <span className="font-semibold text-royal-600">
-                                  {att.score}/{att.total_questions}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
+                <DailyAssessmentsPanel
+                  defaultRole={profile.target_job_role || profile.career_goal}
+                  initialView="coding"
+                  initialCodingQuestionId={codingQuestionTarget}
+                  onStatsRefresh={refreshStats}
+                  onNotify={showNotice}
+                  onError={setError}
+                />
               )}
 
               {activeTab === "gaps" && (
-                <div className="rounded-2xl border border-slate-200 bg-white p-6">
-                  <div className="flex items-center gap-2">
-                    <BarChart3 className="h-5 w-5 text-royal-600" />
-                    <h2 className="font-display text-lg font-bold text-navy-900">
-                      Skill Gap Analysis
-                    </h2>
-                  </div>
-                  <p className="mt-2 text-sm text-slate-600">
-                    Identified skill gaps stored in SQLite:{" "}
-                    <strong className="text-navy-900">{stats.identified_skill_gaps}</strong>.
-                  </p>
-                  <p className="mt-2 text-sm text-slate-500">
-                    Target Job Role:{" "}
-                    <strong className="text-navy-900">
-                      {profile.target_job_role || profile.career_goal || "Not set yet"}
-                    </strong>{" "}
-                    &bull; Rated Skills:{" "}
-                    <strong className="text-navy-900">{stats.total_skills}</strong> &bull;
-                    Completed Assessments:{" "}
-                    <strong className="text-navy-900">{stats.completed_assessments}</strong>.
-                  </p>
-                </div>
+                <SkillAnalysisPanel
+                  jobs={jobRoles}
+                  skillsCatalog={skills}
+                  mySkills={mySkills}
+                  defaultRole={profile.target_job_role || profile.career_goal}
+                  onSkillsUpdated={async () => {
+                    const updatedMine = await studentApi.listMySkills();
+                    setMySkills(updatedMine || []);
+                  }}
+                  onStatsRefresh={refreshStats}
+                  onNotify={showNotice}
+                  onError={setError}
+                />
               )}
 
               {activeTab === "roadmap" && (
-                <div className="grid gap-6 lg:grid-cols-2">
-                  <div className="rounded-2xl border border-slate-200 bg-white p-6">
-                    <h2 className="font-display text-base font-bold text-navy-900">
-                      Create Learning Roadmap
-                    </h2>
-                    <form onSubmit={handleCreateRoadmap} className="mt-4 space-y-3">
-                      <input
-                        type="text"
-                        placeholder="Career Goal (e.g. Java Developer)"
-                        value={newRoadmap.career_goal}
-                        onChange={(e) =>
-                          setNewRoadmap({ ...newRoadmap, career_goal: e.target.value })
-                        }
-                        className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Roadmap Title"
-                        value={newRoadmap.title}
-                        onChange={(e) => setNewRoadmap({ ...newRoadmap, title: e.target.value })}
-                        className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
-                      />
-                      <button
-                        type="submit"
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-royal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-royal-700"
-                      >
-                        <Plus className="h-4 w-4" />
-                        Create Roadmap
-                      </button>
-                    </form>
-
-                    {roadmaps.length > 0 && (
-                      <form onSubmit={handleAddStep} className="mt-6 border-t border-slate-100 pt-5 space-y-3">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                          Add Step to Roadmap
-                        </h3>
-                        <select
-                          value={newStep.roadmapId}
-                          onChange={(e) => setNewStep({ ...newStep, roadmapId: e.target.value })}
-                          className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm"
-                        >
-                          <option value="">Select Roadmap</option>
-                          {roadmaps.map((rm) => (
-                            <option key={rm.id} value={rm.id}>
-                              {rm.title}
-                            </option>
-                          ))}
-                        </select>
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            placeholder="Step title"
-                            value={newStep.title}
-                            onChange={(e) => setNewStep({ ...newStep, title: e.target.value })}
-                            className="flex-1 rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
-                          />
-                          <input
-                            type="number"
-                            min="1"
-                            value={newStep.sequence}
-                            onChange={(e) => setNewStep({ ...newStep, sequence: e.target.value })}
-                            className="w-20 rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                          />
-                        </div>
-                        <button
-                          type="submit"
-                          className="rounded-xl bg-navy-900 px-4 py-2 text-xs font-semibold text-white hover:bg-navy-800"
-                        >
-                          Add Step
-                        </button>
-                      </form>
-                    )}
-                  </div>
-
-                  <div className="rounded-2xl border border-slate-200 bg-white p-6">
-                    <h2 className="font-display text-base font-bold text-navy-900">
-                      My Roadmaps ({roadmaps.length})
-                    </h2>
-                    <ul className="mt-4 space-y-2.5">
-                      {roadmaps.length === 0 ? (
-                        <li className="text-sm text-slate-500">No roadmaps created yet.</li>
-                      ) : (
-                        roadmaps.map((rm) => (
-                          <li
-                            key={rm.id}
-                            className="rounded-xl border border-slate-100 bg-slate-50 p-3.5"
-                          >
-                            <p className="text-sm font-bold text-navy-900">{rm.title}</p>
-                            <p className="text-xs text-slate-500">Goal: {rm.career_goal}</p>
-                          </li>
-                        ))
-                      )}
-                    </ul>
-                  </div>
-                </div>
+                <PersonalizedRoadmapPanel
+                  jobs={jobRoles}
+                  skillsCatalog={skills}
+                  defaultRole={profile.target_job_role || profile.career_goal}
+                  careerGoal={profile.career_goal}
+                  onStatsRefresh={refreshStats}
+                  onNotify={showNotice}
+                  onError={setError}
+                />
               )}
 
               {activeTab === "chatbot" && (
-                <div className="rounded-2xl border border-slate-200 bg-white p-6">
-                  <h2 className="font-display text-base font-bold text-navy-900">
-                    AI Career Guidance Chatbot
-                  </h2>
-                  <div className="mt-4 h-80 overflow-y-auto space-y-3 rounded-xl border border-slate-100 bg-slate-50 p-4">
-                    {chatHistory.length === 0 ? (
-                      <p className="text-sm text-slate-500">
-                        Ask CareerPilot about careers, skill gaps, projects, or your roadmap.
-                      </p>
-                    ) : (
-                      chatHistory.map((msg) => (
-                        <div
-                          key={msg.id}
-                          className={`rounded-xl px-4 py-2.5 text-sm whitespace-pre-wrap ${
-                            msg.role === "user"
-                              ? "ml-auto max-w-md bg-royal-600 text-white"
-                              : "mr-auto max-w-xl border border-slate-200 bg-white text-slate-800"
-                          }`}
-                        >
-                          {msg.message}
-                        </div>
-                      ))
-                    )}
-                  </div>
-
-                  <form onSubmit={handleSendChat} className="mt-4 flex gap-2">
-                    <input
-                      type="text"
-                      value={chatInput}
-                      onChange={(e) => setChatInput(e.target.value)}
-                      placeholder="Ask CareerPilot for guidance..."
-                      className="flex-1 rounded-xl border border-slate-200 px-4 py-2.5 text-sm focus:border-royal-500 focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={sendingChat}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-royal-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-royal-700 disabled:opacity-60"
-                    >
-                      <Send className="h-4 w-4" />
-                      {sendingChat ? "Sending..." : "Send"}
-                    </button>
-                  </form>
-                </div>
+                <AdvancedChatbotPanel
+                  studentName={profile.full_name || user?.full_name}
+                />
               )}
 
               {activeTab === "progress" && (
-                <div className="grid gap-6 lg:grid-cols-2">
-                  <div className="rounded-2xl border border-slate-200 bg-white p-6">
-                    <h2 className="font-display text-base font-bold text-navy-900">
-                      Record Learning Progress
-                    </h2>
-                    <form onSubmit={handleRecordProgress} className="mt-4 space-y-3">
-                      <input
-                        type="text"
-                        placeholder="Completed activity"
-                        value={newProgress.activity}
-                        onChange={(e) =>
-                          setNewProgress({ ...newProgress, activity: e.target.value })
-                        }
-                        className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
-                      />
-                      <div className="flex items-center gap-3">
+                <div className="space-y-6">
+                  <ProgressTrackingPanel onError={setError} />
+
+                  <div className="grid gap-6 lg:grid-cols-2">
+                    <div className="rounded-2xl border border-slate-200 bg-white p-6">
+                      <h2 className="font-display text-base font-bold text-navy-900">
+                        Log Manual Study Activity
+                      </h2>
+                      <form onSubmit={handleRecordProgress} className="mt-4 space-y-3">
                         <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          value={newProgress.progress_percent}
+                          type="text"
+                          placeholder="Completed activity"
+                          value={newProgress.activity}
                           onChange={(e) =>
-                            setNewProgress({ ...newProgress, progress_percent: e.target.value })
+                            setNewProgress({ ...newProgress, activity: e.target.value })
                           }
-                          className="w-28 rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
+                          className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
                         />
-                        <span className="text-xs text-slate-500">% Complete</span>
-                      </div>
-                      <button
-                        type="submit"
-                        className="rounded-xl bg-royal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-royal-700"
-                      >
-                        Save Progress
-                      </button>
-                    </form>
-
-                    <ul className="mt-5 space-y-2">
-                      {progressEntries.map((entry) => (
-                        <li
-                          key={entry.id}
-                          className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-sm"
+                        <div className="flex items-center gap-3">
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            value={newProgress.progress_percent}
+                            onChange={(e) =>
+                              setNewProgress({ ...newProgress, progress_percent: e.target.value })
+                            }
+                            className="w-28 rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
+                          />
+                          <span className="text-xs text-slate-500">% Complete</span>
+                        </div>
+                        <button
+                          type="submit"
+                          className="rounded-xl bg-royal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-royal-700"
                         >
-                          <span>{entry.activity}</span>
-                          <span className="font-semibold text-royal-600">
-                            {entry.progress_percent}%
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+                          Save Progress
+                        </button>
+                      </form>
 
-                  <div className="rounded-2xl border border-slate-200 bg-white p-6">
-                    <h2 className="font-display text-base font-bold text-navy-900">
-                      Learning Resources ({resources.length})
-                    </h2>
-                    <ul className="mt-4 space-y-2.5">
-                      {resources.length === 0 ? (
-                        <li className="text-sm text-slate-500">
-                          No learning resources published yet.
-                        </li>
-                      ) : (
-                        resources.map((item) => (
+                      <ul className="mt-5 space-y-2">
+                        {progressEntries.map((entry) => (
                           <li
-                            key={item.id}
-                            className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 p-3"
+                            key={entry.id}
+                            className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-sm"
                           >
-                            <a
-                              href={item.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-sm font-semibold text-royal-600 hover:underline"
-                            >
-                              {item.title}
-                            </a>
-                            <span className="text-xs text-slate-500">{item.resource_type}</span>
+                            <span>{entry.activity}</span>
+                            <span className="font-semibold text-royal-600">
+                              {entry.progress_percent}%
+                            </span>
                           </li>
-                        ))
-                      )}
-                    </ul>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="rounded-2xl border border-slate-200 bg-white p-6">
+                      <h2 className="font-display text-base font-bold text-navy-900">
+                        Verified Learning Resources ({resources.length})
+                      </h2>
+                      <ul className="mt-4 space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                        {resources.length === 0 ? (
+                          <li className="text-sm text-slate-500">
+                            No learning resources published yet.
+                          </li>
+                        ) : (
+                          resources.map((item) => (
+                            <li
+                              key={item.id}
+                              className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 p-3"
+                            >
+                              <a
+                                href={item.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-sm font-semibold text-royal-600 hover:underline"
+                              >
+                                {item.title}
+                              </a>
+                              <span className="text-xs text-slate-500">{item.resource_type}</span>
+                            </li>
+                          ))
+                        )}
+                      </ul>
+                    </div>
                   </div>
                 </div>
               )}

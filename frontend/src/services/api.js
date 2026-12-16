@@ -117,14 +117,14 @@ export async function submitContactInquiry(payload) {
 export const authApi = {
   registerStudent: (payload) =>
     requestApi("/auth/student/register", { method: "POST", body: payload, includeAuth: false }),
-  verifyEmail: (token) =>
-    requestApi("/auth/verify-email", { params: { token }, includeAuth: false }),
   loginStudent: (payload) =>
     requestApi("/auth/student/login", { method: "POST", body: payload, includeAuth: false }),
   loginAdmin: (payload) =>
     requestApi("/auth/admin/login", { method: "POST", body: payload, includeAuth: false }),
   forgotPassword: (email) =>
     requestApi("/auth/forgot-password", { method: "POST", body: { email }, includeAuth: false }),
+  validateResetToken: (token) =>
+    requestApi("/auth/reset-password/validate", { params: { token }, includeAuth: false }),
   resetPassword: (payload) =>
     requestApi("/auth/reset-password", { method: "POST", body: payload, includeAuth: false }),
   me: (token) => requestApi("/auth/me", { token }),
@@ -170,6 +170,183 @@ export const studentApi = {
   getChatHistory: () => request("/chatbot/history"),
 };
 
+export const module2Api = {
+  orchestrate: (payload) =>
+    requestApi("/agents/orchestrate", { method: "POST", body: payload }),
+  getAgentStatus: () => requestApi("/agents/status"),
+  listJobs: (options) =>
+    requestApi("/jobs", {
+      params: typeof options === "string" ? { category: options } : options,
+    }),
+  getJob: (jobId) => requestApi(`/jobs/${jobId}`),
+  prepareJob: (payload) =>
+    requestApi("/jobs/prepare", { method: "POST", body: payload }),
+  listExams: () => requestApi("/exams"),
+  prepareExam: (payload) =>
+    requestApi("/exams/prepare", { method: "POST", body: payload }),
+  listSkills: (category) =>
+    requestApi("/skills", { params: category ? { category } : undefined }),
+  analyzeSkills: (payload) =>
+    requestApi("/skills/analyze", { method: "POST", body: payload }),
+  developSkill: (payload) =>
+    requestApi("/skills/develop", { method: "POST", body: payload }),
+  toggleSkillModule: (moduleId, completed) =>
+    requestApi(`/skills/modules/${moduleId}`, {
+      method: "PATCH",
+      params: { completed },
+    }),
+  generateRoadmap: (payload) =>
+    requestApi("/roadmaps/generate", { method: "POST", body: payload }),
+  listRoadmaps: () => requestApi("/roadmaps"),
+  getRoadmap: (roadmapId) => requestApi(`/roadmaps/${roadmapId}`),
+  updateRoadmapTask: (taskId, payload) =>
+    requestApi(`/roadmaps/tasks/${taskId}`, { method: "PUT", body: payload }),
+  generateAssessment: (payload) =>
+    requestApi("/assessments/generate", { method: "POST", body: payload }),
+  listAssessments: () => requestApi("/assessments"),
+  submitAssessment: (payload) =>
+    requestApi("/assessments/submit", { method: "POST", body: payload }),
+  generateQuiz: (payload) =>
+    requestApi("/quizzes/generate", { method: "POST", body: payload }),
+  getDailyQuiz: () => requestApi("/quizzes/daily"),
+  submitQuiz: (payload) =>
+    requestApi("/quizzes/submit", { method: "POST", body: payload }),
+  getProgress: () => requestApi("/progress"),
+  getProgressAnalytics: () => requestApi("/progress/analytics"),
+};
+
+export const codingApi = {
+  getEngineStatus: () => requestApi("/coding/engine/status"),
+  listQuestions: (filters = {}) => requestApi("/coding/questions", { params: filters }),
+  getQuestion: (questionId) => requestApi(`/coding/questions/${questionId}`),
+  runCode: (payload) => requestApi("/coding/run", { method: "POST", body: payload }),
+  submitSolution: (payload) =>
+    requestApi("/coding/submit", { method: "POST", body: payload }),
+  listSubmissions: (questionId) =>
+    requestApi("/coding/submissions", {
+      params: questionId ? { question_id: questionId } : undefined,
+    }),
+  getSubmission: (submissionId) => requestApi(`/coding/submissions/${submissionId}`),
+  getAssessmentConfig: () => requestApi("/coding/assessment/configuration"),
+  startAssessment: (payload) =>
+    requestApi("/coding/assessment/start", { method: "POST", body: payload }),
+  listAssessmentAttempts: () => requestApi("/coding/assessment/attempts"),
+  getAssessmentAttempt: (attemptId) => requestApi(`/coding/assessment/${attemptId}`),
+  getAssessmentQuestions: (attemptId) =>
+    requestApi(`/coding/assessment/${attemptId}/questions`),
+  saveQuestionDraft: (attemptId, questionId, payload) =>
+    requestApi(`/coding/assessment/${attemptId}/questions/${questionId}/draft`, {
+      method: "PUT",
+      body: payload,
+    }),
+  runAttemptCode: (attemptId, payload) =>
+    requestApi(`/coding/assessment/${attemptId}/run`, { method: "POST", body: payload }),
+  submitAttemptCode: (attemptId, payload) =>
+    requestApi(`/coding/assessment/${attemptId}/submit-code`, {
+      method: "POST",
+      body: payload,
+    }),
+  finalSubmitAssessment: (attemptId, autoSubmitted = false) =>
+    requestApi(`/coding/assessment/${attemptId}/final-submit`, {
+      method: "POST",
+      body: { auto_submitted: autoSubmitted },
+    }),
+  getAssessmentResult: (attemptId) =>
+    requestApi(`/coding/assessment/${attemptId}/result`),
+};
+
+export const adminCodingApi = {
+  listQuestions: () => requestApi("/admin/coding/questions"),
+  createQuestion: (payload) =>
+    requestApi("/admin/coding/questions", { method: "POST", body: payload }),
+  bulkImportQuestions: (questions) =>
+    requestApi("/admin/coding/questions/bulk-import", {
+      method: "POST",
+      body: { questions },
+    }),
+  updateQuestion: (questionId, payload) =>
+    requestApi(`/admin/coding/questions/${questionId}`, { method: "PUT", body: payload }),
+  togglePublish: (questionId, is_published) =>
+    requestApi(`/admin/coding/questions/${questionId}/publish`, {
+      method: "PATCH",
+      body: { is_published },
+    }),
+  deleteQuestion: (questionId) =>
+    requestApi(`/admin/coding/questions/${questionId}`, { method: "DELETE" }),
+};
+
+export const chatbotApi = {
+  listConversations: () => requestApi("/chatbot/conversations"),
+  createConversation: (title) =>
+    requestApi("/chatbot/conversations", { method: "POST", body: { title } }),
+  getConversation: (conversationId) =>
+    requestApi(`/chatbot/conversations/${conversationId}`),
+  deleteConversation: (conversationId) =>
+    requestApi(`/chatbot/conversations/${conversationId}`, { method: "DELETE" }),
+  sendChat: (payload) => requestApi("/chatbot/chat", { method: "POST", body: payload }),
+  regenerate: (payload) =>
+    requestApi("/chatbot/regenerate", { method: "POST", body: payload }),
+  submitFeedback: (messageId, feedback) =>
+    requestApi("/chatbot/feedback", {
+      method: "POST",
+      body: { message_id: messageId, feedback },
+    }),
+  streamChat: async (payload, onDelta) => {
+    const token = getStoredToken();
+    const headers = {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const response = await fetch(`${MODULE1_API_BASE}/chatbot/chat/stream`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      throw new Error(`Chat stream request failed (${response.status})`);
+    }
+
+    const reader = response.body?.getReader();
+    if (!reader) {
+      return chatbotApi.sendChat(payload);
+    }
+
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let doneEvent = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() || "";
+
+      for (const part of parts) {
+        const line = part.trim();
+        if (!line.startsWith("data:")) continue;
+        const jsonText = line.slice(5).trim();
+        if (!jsonText) continue;
+        const evt = JSON.parse(jsonText);
+        if (evt.type === "delta" && evt.content) {
+          onDelta?.(evt.content);
+        } else if (evt.type === "done") {
+          doneEvent = evt;
+        } else if (evt.type === "error") {
+          throw new Error(evt.detail || "Chat request failed.");
+        }
+      }
+    }
+    return doneEvent;
+  },
+};
+
+export const badgesApi = {
+  getMyBadges: () => requestApi("/badges/mine"),
+};
+
 export const adminApi = {
   getDashboardStats: () => requestApi("/admin/dashboard/stats"),
   listStudents: (filters = {}) => requestApi("/admin/students", { params: filters }),
@@ -206,4 +383,23 @@ export const adminApi = {
   createResource: (payload) =>
     request("/resources/", { method: "POST", params: payload }),
   deleteResource: (id) => request(`/resources/${id}`, { method: "DELETE" }),
+};
+
+export const careerRecommendationsApi = {
+  getBranches: () => requestApi("/careers/branches"),
+  getRecommendations: (params = {}) =>
+    requestApi("/careers/recommendations", { params }),
+  listRoles: (params = {}) => requestApi("/careers/roles", { params }),
+  getRoleDetails: (roleId) => requestApi(`/careers/roles/${roleId}`),
+  getRoleSkills: (roleId) => requestApi(`/careers/roles/${roleId}/skills`),
+  getSkillGaps: (params = {}) => requestApi("/careers/skill-gaps", { params }),
+  compareRoles: (roleIds) =>
+    requestApi("/careers/roles/compare", {
+      params: { role_ids: roleIds.join(",") },
+    }),
+  setTargetRole: (payload) =>
+    requestApi("/careers/target-role", { method: "POST", body: payload }),
+  updateSkillStatus: (payload) =>
+    requestApi("/careers/skills/status", { method: "POST", body: payload }),
+  getReadiness: () => requestApi("/careers/readiness"),
 };

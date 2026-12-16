@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { GraduationCap, LayoutDashboard, LogOut, Menu, ShieldCheck, X } from "lucide-react";
+import { GraduationCap, LayoutDashboard, LogOut, Menu, ShieldCheck, User, X } from "lucide-react";
 import { NAV_LINKS } from "../data/homepageData";
 import { useAuth } from "../context/AuthContext";
 import { Logo } from "./Logo";
+import { ProfileMenuButton } from "./ProfileMenuButton";
 
 export function Navbar({ navigate }) {
   const { user, isAuthenticated, logout } = useAuth();
@@ -41,9 +42,17 @@ export function Navbar({ navigate }) {
 
   const dashboardPath = user?.role === "admin" ? "/admin/dashboard" : "/student/dashboard";
 
-  const handleLinkClick = (href) => {
+  const handleLinkClick = (event, href) => {
     setActiveSection(href);
     setMobileOpen(false);
+    if (window.location.pathname !== "/" && navigate) {
+      event.preventDefault();
+      navigate("/");
+      window.setTimeout(() => {
+        const el = document.getElementById(href.replace("#", ""));
+        if (el) el.scrollIntoView({ behavior: "smooth" });
+      }, 60);
+    }
   };
 
   const handleLogout = async () => {
@@ -72,7 +81,7 @@ export function Navbar({ navigate }) {
                 <a
                   key={link.href}
                   href={link.href}
-                  onClick={() => handleLinkClick(link.href)}
+                  onClick={(e) => handleLinkClick(e, link.href)}
                   aria-current={isActive ? "page" : undefined}
                   className={`relative py-1.5 text-sm font-medium transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-royal-500 rounded-md after:content-[''] after:absolute after:left-0 after:bottom-0 after:h-0.5 after:rounded-full after:bg-gradient-to-r after:from-royal-600 after:to-cyan-500 after:transition-all after:duration-300 ${
                     isActive
@@ -88,24 +97,33 @@ export function Navbar({ navigate }) {
 
           <div className="hidden md:flex items-center gap-2.5">
             {isAuthenticated ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => navigate(dashboardPath)}
-                  className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-white/90 px-4 py-2 text-sm font-semibold text-navy-900 shadow-sm transition-all duration-200 hover:bg-royal-50 hover:scale-[1.02] active:scale-[0.98]"
-                >
-                  <LayoutDashboard className="h-4 w-4 text-royal-600" />
-                  Dashboard
-                </button>
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-semibold text-slate-700 transition-all duration-200 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 active:scale-[0.98]"
-                >
-                  <LogOut className="h-4 w-4" />
-                  Logout
-                </button>
-              </>
+              <ProfileMenuButton
+                name={user?.full_name}
+                subtitle={user?.role === "admin" ? "Administrator" : "Student Profile"}
+                email={user?.email}
+                role={user?.role || "student"}
+                onOpenDashboard={() => navigate(dashboardPath)}
+                onOpenProfile={() =>
+                  navigate(
+                    user?.role === "admin"
+                      ? "/admin/dashboard"
+                      : "/student/dashboard?tab=profile"
+                  )
+                }
+                onOpenBadges={
+                  user?.role === "student"
+                    ? () => navigate("/student/dashboard?tab=badges")
+                    : undefined
+                }
+                onOpenSettings={() =>
+                  navigate(
+                    user?.role === "admin"
+                      ? "/admin/dashboard"
+                      : "/student/dashboard?tab=settings"
+                  )
+                }
+                onLogout={handleLogout}
+              />
             ) : (
               <>
                 <button
@@ -155,7 +173,7 @@ export function Navbar({ navigate }) {
                 <a
                   key={link.href}
                   href={link.href}
-                  onClick={() => handleLinkClick(link.href)}
+                  onClick={(e) => handleLinkClick(e, link.href)}
                   className={`rounded-lg px-3 py-2.5 text-base font-medium transition-colors ${
                     isActive
                       ? "bg-royal-50 text-royal-700 font-semibold"
@@ -173,20 +191,27 @@ export function Navbar({ navigate }) {
                   type="button"
                   onClick={() => {
                     setMobileOpen(false);
-                    navigate(dashboardPath);
+                    navigate(
+                      user?.role === "admin"
+                        ? "/admin/dashboard"
+                        : "/student/dashboard?tab=profile"
+                    );
                   }}
                   className="inline-flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-royal-50 px-4 py-2.5 text-sm font-semibold text-navy-900"
                 >
-                  <LayoutDashboard className="h-4 w-4 text-royal-600" />
-                  Dashboard
+                  <User className="h-4 w-4 text-royal-600" />
+                  My Profile
                 </button>
                 <button
                   type="button"
-                  onClick={handleLogout}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    navigate(dashboardPath);
+                  }}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-navy-900"
                 >
-                  <LogOut className="h-4 w-4" />
-                  Logout
+                  <LayoutDashboard className="h-4 w-4 text-royal-600" />
+                  Dashboard
                 </button>
               </div>
             ) : (

@@ -9,14 +9,23 @@ from fastapi.responses import JSONResponse
 
 from app.api.contact import router as contact_router
 from app.api.router import api_router
+from app.api.routes.badges import router as badges_router
+from app.api.routes.career_recommendations import router as career_recommendations_router
+from app.api.routes.chatbot_v2 import router as chatbot_v2_router
+from app.api.routes.coding import admin_coding_router, router as coding_router
 from app.api.routes.module1_admin import router as module1_admin_router
 from app.api.routes.module1_auth import router as module1_auth_router
 from app.api.routes.module1_student import router as module1_student_router
+from app.api.routes.module2_agents import router as module2_agents_router
+from app.api.routes.module2_learning import router as module2_learning_router
 import app.models  # noqa: F401 - register all SQLAlchemy models
 from app.core.config import settings
-from app.core.database import Base, check_database_health, engine
+from app.core.database import Base, SessionLocal, check_database_health, engine
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import RequestLoggingMiddleware, configure_logging
+from app.services.badge_service import seed_badges_catalog
+from app.services.coding_seed import seed_coding_questions
+from app.services.module2_seed import seed_module2_catalog
 
 logger = configure_logging()
 
@@ -25,6 +34,7 @@ OPENAPI_TAGS = [
     {"name": "Authentication", "description": "Registration, login, and JWT session endpoints."},
     {"name": "Student Profile", "description": "Student account and profile management."},
     {"name": "Careers", "description": "Career catalog and career details."},
+    {"name": "Career Recommendations", "description": "Branch-aware career recommendations, skill gaps, and readiness."},
     {"name": "Skills", "description": "Skill catalog and student skill proficiencies."},
     {"name": "Assessments", "description": "Skill assessments, submissions, and history."},
     {"name": "Roadmaps", "description": "Personalized learning roadmaps and steps."},
@@ -35,12 +45,31 @@ OPENAPI_TAGS = [
     {"name": "Module 1 Authentication", "description": "Student/admin login, registration, and password recovery."},
     {"name": "Module 1 Student", "description": "Authenticated student profile and dashboard metrics."},
     {"name": "Module 1 Admin", "description": "Admin student management and platform analytics."},
+    {"name": "Module 2 Orchestration", "description": "LangGraph multi-agent orchestration and tracing."},
+    {"name": "Module 2 Jobs", "description": "Job Preparation Agent catalog and readiness plans."},
+    {"name": "Module 2 Exams", "description": "Exam Preparation Agent for placement and competitive exams."},
+    {"name": "Module 2 Skills", "description": "Skill Analysis and Skill Development Agents."},
+    {"name": "Module 2 Roadmaps", "description": "Job and Skill Roadmap Generation Agent."},
+    {"name": "Module 2 Assessments", "description": "Daily Assessment Agent generation and scoring."},
+    {"name": "Module 2 Quizzes", "description": "Daily Quiz Agent generation and scoring."},
+    {"name": "Module 2 Progress", "description": "Progress Tracking Agent metrics and recommendations."},
+    {"name": "Coding IDE", "description": "Built-in coding workspace, sandbox execution, and evaluation."},
+    {"name": "Admin Coding IDE", "description": "Admin programming question and test-case management."},
+    {"name": "Advanced AI Chatbot", "description": "Multi-turn conversational AI Career Assistant with orchestration."},
+    {"name": "Achievement Badges", "description": "Real-activity achievement badges earned by students."},
 ]
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    db = SessionLocal()
+    try:
+        seed_module2_catalog(db)
+        seed_coding_questions(db)
+        seed_badges_catalog(db)
+    finally:
+        db.close()
     logger.info(
         "application_startup name=%s env=%s db=%s",
         settings.APP_NAME,
@@ -73,6 +102,13 @@ app.include_router(contact_router, prefix="/api")
 app.include_router(module1_auth_router, prefix="/api/auth")
 app.include_router(module1_student_router, prefix="/api/student")
 app.include_router(module1_admin_router, prefix="/api/admin")
+app.include_router(module2_agents_router, prefix="/api")
+app.include_router(module2_learning_router, prefix="/api")
+app.include_router(coding_router, prefix="/api/coding")
+app.include_router(admin_coding_router, prefix="/api/admin/coding")
+app.include_router(chatbot_v2_router, prefix="/api/chatbot")
+app.include_router(badges_router, prefix="/api/badges")
+app.include_router(career_recommendations_router, prefix="/api/careers")
 app.include_router(api_router, prefix="/api/v1")
 
 

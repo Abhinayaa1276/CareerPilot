@@ -20,6 +20,8 @@ import {
   X,
 } from "lucide-react";
 import { Logo } from "../components/Logo";
+import { ProfileMenuButton } from "../components/ProfileMenuButton";
+import { AdminCodingPanel } from "../components/admin/AdminCodingPanel";
 import { useAuth } from "../context/AuthContext";
 import { adminApi } from "../services/api";
 
@@ -38,6 +40,7 @@ const ADMIN_SIDEBAR_ITEMS = [
 export function AdminDashboard({ navigate }) {
   const { user, logout } = useAuth();
   const [activeTab, setActiveTab] = useState("dashboard");
+  const [assessmentSubTab, setAssessmentSubTab] = useState("written"); // written | coding
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -359,30 +362,30 @@ export function AdminDashboard({ navigate }) {
     <div className="min-h-screen bg-slate-50 flex">
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-40 bg-navy-950/40 lg:hidden"
+          className="fixed inset-0 z-40 bg-navy-950/40 backdrop-blur-[1px] transition-opacity"
           onClick={() => setSidebarOpen(false)}
         />
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-slate-200 flex flex-col justify-between transition-transform duration-300 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 w-72 bg-white border-r border-slate-200 shadow-2xl flex flex-col justify-between transition-transform duration-300 ease-out ${
           sidebarOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
-        <div>
-          <div className="flex h-16 items-center justify-between border-b border-slate-100 px-5">
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="flex h-16 shrink-0 items-center justify-between border-b border-slate-100 px-5">
             <Logo onClick={() => navigate("/")} />
             <button
               type="button"
               onClick={() => setSidebarOpen(false)}
-              className="lg:hidden rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-navy-900 transition-colors"
               aria-label="Close sidebar"
             >
               <X className="h-5 w-5" />
             </button>
           </div>
 
-          <nav className="p-3 space-y-1 overflow-y-auto" aria-label="Admin Sidebar">
+          <nav className="flex-1 p-3 space-y-1 overflow-y-auto" aria-label="Admin Sidebar">
             {ADMIN_SIDEBAR_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -425,32 +428,32 @@ export function AdminDashboard({ navigate }) {
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => setSidebarOpen(true)}
-              className="lg:hidden rounded-xl border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"
-              aria-label="Open sidebar"
+              onClick={() => setSidebarOpen((prev) => !prev)}
+              className="rounded-xl border border-slate-200 bg-white p-2 text-slate-700 hover:border-royal-300 hover:bg-royal-50 hover:text-royal-700 transition-colors"
+              aria-label="Toggle navigation menu"
+              aria-expanded={sidebarOpen}
             >
               <Menu className="h-5 w-5" />
             </button>
-            <h1 className="font-display text-lg font-bold text-navy-900">
+            <div className="hidden sm:block">
+              <Logo onClick={() => setActiveTab("dashboard")} />
+            </div>
+            <span className="hidden sm:inline-block h-5 w-px bg-slate-200 mx-1" aria-hidden="true" />
+            <h1 className="font-display text-base sm:text-lg font-bold text-navy-900">
               {ADMIN_SIDEBAR_ITEMS.find((i) => i.id === activeTab)?.label || "Admin Dashboard"}
             </h1>
           </div>
 
           <div className="flex items-center gap-3">
-            <div className="hidden sm:block text-right">
-              <p className="text-xs font-semibold text-navy-900">{user?.full_name}</p>
-              <p className="text-[11px] uppercase tracking-wider text-royal-700 font-semibold">
-                Administrator
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Logout
-            </button>
+            <ProfileMenuButton
+              name={user?.full_name}
+              subtitle="Administrator"
+              email={user?.email}
+              role="admin"
+              onOpenDashboard={() => setActiveTab("dashboard")}
+              onOpenSettings={() => setActiveTab("settings")}
+              onLogout={handleLogout}
+            />
           </div>
         </header>
 
@@ -1050,7 +1053,36 @@ export function AdminDashboard({ navigate }) {
               )}
 
               {activeTab === "assessments" && (
-                <div className="grid gap-6 lg:grid-cols-12">
+                <div className="space-y-6">
+                  <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setAssessmentSubTab("written")}
+                      className={`rounded-lg px-4 py-2 font-semibold ${
+                        assessmentSubTab === "written"
+                          ? "bg-navy-900 text-white"
+                          : "text-slate-600 hover:text-navy-900"
+                      }`}
+                    >
+                      Written Assessments
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAssessmentSubTab("coding")}
+                      className={`rounded-lg px-4 py-2 font-semibold ${
+                        assessmentSubTab === "coding"
+                          ? "bg-navy-900 text-white"
+                          : "text-slate-600 hover:text-navy-900"
+                      }`}
+                    >
+                      Coding IDE Questions &amp; Test Cases
+                    </button>
+                  </div>
+
+                  {assessmentSubTab === "coding" ? (
+                    <AdminCodingPanel onNotify={showNotice} onError={setError} />
+                  ) : (
+                    <div className="grid gap-6 lg:grid-cols-12">
                   <div className="lg:col-span-5 space-y-6">
                     <form
                       onSubmit={handleCreateAssessment}
@@ -1187,6 +1219,8 @@ export function AdminDashboard({ navigate }) {
                       ))}
                     </ul>
                   </div>
+                    </div>
+                  )}
                 </div>
               )}
 

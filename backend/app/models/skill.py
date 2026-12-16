@@ -46,6 +46,7 @@ class StudentSkill(TimestampMixin, Base):
         ForeignKey("skills.id", ondelete="CASCADE"), index=True, nullable=False
     )
     proficiency: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
+    status: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
     user: Mapped["User"] = relationship(back_populates="skills")
     skill: Mapped["Skill"] = relationship(back_populates="student_skills")

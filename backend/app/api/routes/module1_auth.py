@@ -18,7 +18,6 @@ from app.core.security import (
     hash_reset_token,
     verify_password,
 )
-from app.models.email_verification import EmailVerificationToken
 from app.models.password_reset import PasswordResetToken
 from app.models.revoked_token import RevokedToken
 from app.models.user import StudentProfile, User
@@ -29,16 +28,15 @@ from app.schemas.auth import (
     LogoutOut,
     MessageOut,
     ResetPasswordIn,
+    ResetTokenValidateOut,
     StudentRegisterIn,
     TokenOut,
     UserOut,
-    VerifyEmailOut,
 )
 from app.services.email_service import (
     is_smtp_configured,
     send_password_reset_confirmation_email,
     send_password_reset_email,
-    send_verification_email,
 )
 
 logger = logging.getLogger("careerpilot.auth")
@@ -46,17 +44,8 @@ router = APIRouter(tags=["Module 1 Authentication"])
 
 
 @router.post("/student/register", response_model=UserOut, status_code=201)
-async def student_register(data: StudentRegisterIn, db: Session = Depends(get_db)):
-    """Register a student with email_verified=False and send a Gmail SMTP verification link."""
-    if not is_smtp_configured():
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "Email verification requires Gmail SMTP configuration. Set SMTP_HOST, SMTP_PORT, "
-                "SMTP_USER, SMTP_PASSWORD, and SMTP_FROM_EMAIL in backend/.env."
-            ),
-        )
-
+def student_register(data: StudentRegisterIn, db: Session = Depends(get_db)):
+    """Register a student account ready for immediate login (email verification disabled)."""
     normalized_email = data.email.strip().lower()
     existing = db.query(User).filter(func.lower(User.email) == normalized_email).first()
     if existing:
@@ -69,7 +58,7 @@ async def student_register(data: StudentRegisterIn, db: Session = Depends(get_db
         password_hash=hash_password(data.password),
         role="student",
         is_active=True,
-        email_verified=False,
+        email_verified=True,
     )
     db.add(user)
     db.flush()
@@ -87,87 +76,20 @@ async def student_register(data: StudentRegisterIn, db: Session = Depends(get_db
         education=education_summary[:160],
     )
     db.add(profile)
-
-    raw_token = generate_reset_token()
-    verification_token = EmailVerificationToken(
-        user_id=user.id,
-        token_hash=hash_reset_token(raw_token),
-        expires_at=datetime.now(timezone.utc)
-        + timedelta(minutes=settings.EMAIL_VERIFICATION_EXPIRE_MINUTES),
-        is_used=False,
-    )
-    db.add(verification_token)
-    db.flush()
-
-    verification_link = f"{settings.frontend_origin}/verify-email?token={raw_token}"
-    try:
-        await send_verification_email(
-            recipient_email=user.email,
-            recipient_name=user.full_name,
-            verification_link=verification_link,
-        )
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-
+    db.commit()
     db.refresh(user)
     return user
 
 
-@router.get("/verify-email", response_model=VerifyEmailOut)
-def verify_email(
-    token: str = Query(..., min_length=10, max_length=256),
-    db: Session = Depends(get_db),
-):
-    """Validate a single-use email verification token and mark email_verified=True."""
-    token_hash = hash_reset_token(token.strip())
-    record = (
-        db.query(EmailVerificationToken)
-        .filter(EmailVerificationToken.token_hash == token_hash)
-        .first()
-    )
-    if not record or record.is_used:
-        raise HTTPException(status_code=400, detail="Invalid or already used verification token")
-
-    expires_at = record.expires_at
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    if expires_at <= datetime.now(timezone.utc):
-        record.is_used = True
-        record.used_at = datetime.now(timezone.utc)
-        db.commit()
-        raise HTTPException(status_code=400, detail="Verification token has expired")
-
-    user = db.get(User, record.user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User account not found")
-
-    now = datetime.now(timezone.utc)
-    user.email_verified = True
-    record.is_used = True
-    record.used_at = now
-    db.commit()
-    return VerifyEmailOut(
-        message="Email verified successfully. You can now log in.",
-        email=user.email,
-    )
-
-
 @router.post("/student/login", response_model=TokenOut)
 def student_login(data: LoginIn, db: Session = Depends(get_db)):
-    """Authenticate a verified student account with optional Remember Me session duration."""
+    """Authenticate an active student account with optional Remember Me session duration."""
     normalized_email = data.email.strip().lower()
     user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
     if not user or not verify_password(data.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Incorrect email or password")
     if user.role != "student":
         raise HTTPException(status_code=403, detail="Please use Admin Login for administrator accounts")
-    if not user.email_verified:
-        raise HTTPException(
-            status_code=403,
-            detail="Please verify your email address from the link sent to your inbox before logging in.",
-        )
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Your student account has been deactivated")
 
@@ -241,6 +163,56 @@ async def forgot_password(data: ForgotPasswordIn, db: Session = Depends(get_db))
     }
 
 
+def _mask_email(email: str) -> str:
+    local, domain = email.split("@", 1)
+    if len(local) <= 2:
+        masked_local = local[0] + "*" * max(len(local) - 1, 1)
+    else:
+        masked_local = f"{local[:2]}***{local[-1]}"
+    return f"{masked_local}@{domain}"
+
+
+@router.get("/reset-password/validate", response_model=ResetTokenValidateOut)
+def validate_reset_token(
+    token: str = Query(..., min_length=10, max_length=256),
+    db: Session = Depends(get_db),
+):
+    """Verify that an emailed reset token is valid, unexpired, unused, and belongs to a registered user."""
+    token_hash = hash_reset_token(token.strip())
+    record = db.query(PasswordResetToken).filter(PasswordResetToken.token_hash == token_hash).first()
+
+    if not record or record.is_used:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or already used password reset link. Please request a new reset email.",
+        )
+
+    expires_at = record.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at <= datetime.now(timezone.utc):
+        record.is_used = True
+        record.used_at = datetime.now(timezone.utc)
+        db.commit()
+        raise HTTPException(
+            status_code=400,
+            detail="This password reset link has expired. Please request a new reset email.",
+        )
+
+    user = db.get(User, record.user_id)
+    if not user or not user.is_active:
+        raise HTTPException(
+            status_code=400,
+            detail="This password reset link is only valid for active registered accounts.",
+        )
+
+    return ResetTokenValidateOut(
+        valid=True,
+        masked_email=_mask_email(user.email),
+        role=user.role,
+    )
+
+
 @router.post("/reset-password", response_model=MessageOut)
 async def reset_password(data: ResetPasswordIn, db: Session = Depends(get_db)):
     """Validate single-use reset token, update password hash, invalidate token, and send confirmation."""
@@ -265,6 +237,8 @@ async def reset_password(data: ResetPasswordIn, db: Session = Depends(get_db)):
 
     now = datetime.now(timezone.utc)
     user.password_hash = hash_password(data.new_password)
+    # Completing password recovery via emailed single-use link verifies inbox ownership
+    user.email_verified = True
     record.is_used = True
     record.used_at = now
     db.commit()
@@ -274,6 +248,7 @@ async def reset_password(data: ResetPasswordIn, db: Session = Depends(get_db)):
             await send_password_reset_confirmation_email(
                 recipient_email=user.email,
                 recipient_name=user.full_name,
+                role=user.role,
             )
         except Exception as exc:
             logger.warning(

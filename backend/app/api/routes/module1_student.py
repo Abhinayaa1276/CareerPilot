@@ -7,11 +7,13 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_student
 from app.core.database import get_db
 from app.models.assessment import AssessmentAttempt
+from app.models.module2 import LearningRoadmap, RoadmapTask
 from app.models.roadmap import Roadmap, RoadmapStep
 from app.models.skill import StudentSkill
 from app.models.skill_gap import SkillGap
 from app.models.user import StudentProfile, User
 from app.schemas.student import ProfileOut, ProfileUpdate, StudentDashboardSummaryOut
+from app.services.profile_sync_service import sync_profile_skills, sync_profile_skills_and_roadmap
 
 router = APIRouter(tags=["Module 1 Student"])
 
@@ -27,11 +29,14 @@ def _serialize_profile(user: User, profile: StudentProfile) -> ProfileOut:
         university=profile.university,
         degree=profile.degree,
         department=profile.department,
+        specialization=profile.specialization,
         academic_year=profile.academic_year,
         graduation_year=profile.graduation_year,
         cgpa=profile.cgpa,
         education=profile.education,
         interests=profile.interests,
+        preferred_domain=profile.preferred_domain,
+        skill_level=profile.skill_level or "Beginner",
         career_goal=profile.career_goal,
         target_job_role=profile.target_job_role,
         technical_skills=profile.technical_skills,
@@ -86,6 +91,9 @@ def update_student_profile(
     db.commit()
     db.refresh(user)
     db.refresh(profile)
+    sync_profile_skills_and_roadmap(db, user, profile=profile, auto_create_roadmap=True)
+    db.refresh(user)
+    db.refresh(profile)
     return _serialize_profile(user, profile)
 
 
@@ -95,6 +103,8 @@ def get_student_dashboard_stats(
     db: Session = Depends(get_db),
 ):
     profile = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
+    if profile:
+        sync_profile_skills(db, user, profile=profile)
     db_skills_count = db.query(StudentSkill).filter(StudentSkill.user_id == user.id).count()
 
     # Also count comma-separated technical/non-technical profile skills if no StudentSkill rows exist yet
@@ -115,16 +125,28 @@ def get_student_dashboard_stats(
     roadmap_ids = [
         r.id for r in db.query(Roadmap.id).filter(Roadmap.user_id == user.id).all()
     ]
-    total_roadmaps = len(roadmap_ids)
+    m2_roadmap_ids = [
+        r.id for r in db.query(LearningRoadmap.id).filter(LearningRoadmap.user_id == user.id).all()
+    ]
+    total_roadmaps = len(roadmap_ids) + len(m2_roadmap_ids)
     total_steps = 0
     completed_steps = 0
     if roadmap_ids:
-        total_steps = (
+        total_steps += (
             db.query(RoadmapStep).filter(RoadmapStep.roadmap_id.in_(roadmap_ids)).count()
         )
-        completed_steps = (
+        completed_steps += (
             db.query(RoadmapStep)
             .filter(RoadmapStep.roadmap_id.in_(roadmap_ids), RoadmapStep.completed.is_(True))
+            .count()
+        )
+    if m2_roadmap_ids:
+        total_steps += (
+            db.query(RoadmapTask).filter(RoadmapTask.roadmap_id.in_(m2_roadmap_ids)).count()
+        )
+        completed_steps += (
+            db.query(RoadmapTask)
+            .filter(RoadmapTask.roadmap_id.in_(m2_roadmap_ids), RoadmapTask.completed.is_(True))
             .count()
         )
 

@@ -9,5 +9,37 @@ from app.models.roadmap import Roadmap, RoadmapStep
 from app.models.resource import LearningResource
 from app.models.progress import Progress
 from app.models.revoked_token import RevokedToken
-from app.models.chat import ChatMessage
+from app.models.chat import ChatMessage, Conversation
 from app.models.contact import ContactInquiry
+from app.models.module2 import (
+    AgentExecutionLog,
+    AssessmentResult,
+    CareerGoal,
+    ExamCatalog,
+    ExamPrepPlan,
+    JobRole,
+    LearningRoadmap,
+    Quiz,
+    QuizAttempt,
+    QuizQuestion,
+    RoadmapPhase,
+    RoadmapTask,
+    SkillDevelopmentModule,
+    StudentProgress,
+)
+from app.models.coding import (
+    CodeSubmission,
+    CodingAssessmentAttempt,
+    CodingAttemptQuestion,
+    CodingQuestion,
+    CodingTestCase,
+    StudentCodingQuestionHistory,
+)
+from app.models.badge import Badge, UserBadge
+from app.models.career_recommendation import (
+    AcademicBranch,
+    BranchCareerMapping,
+    JobRoleSkill,
+    RecommendationSnapshot,
+    StudentCareerPreference,
+)

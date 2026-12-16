@@ -78,11 +78,16 @@ class StudentProfile(TimestampMixin, Base):
     university: Mapped[str | None] = mapped_column(String(180), nullable=True)
     degree: Mapped[str | None] = mapped_column(String(120), nullable=True)
     department: Mapped[str | None] = mapped_column(String(120), index=True, nullable=True)
+    specialization: Mapped[str | None] = mapped_column(String(120), nullable=True)
     academic_year: Mapped[str | None] = mapped_column(String(40), nullable=True)
     graduation_year: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
     cgpa: Mapped[float | None] = mapped_column(Float, nullable=True)
     education: Mapped[str | None] = mapped_column(String(160), nullable=True)
     interests: Mapped[str | None] = mapped_column(Text, nullable=True)
+    preferred_domain: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    skill_level: Mapped[str | None] = mapped_column(
+        String(40), default="Beginner", server_default=text("'Beginner'"), nullable=True
+    )
     career_goal: Mapped[str | None] = mapped_column(String(160), nullable=True)
     target_job_role: Mapped[str | None] = mapped_column(String(160), nullable=True)
     technical_skills: Mapped[str | None] = mapped_column(Text, nullable=True)

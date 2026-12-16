@@ -54,6 +54,9 @@ def delete_skill(skill_id: int, db: Session = Depends(get_db), _=Depends(require
 
 @router.get("/mine")
 def list_my_skills(user=Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.profile_sync_service import sync_profile_skills
+
+    sync_profile_skills(db, user)
     rows = (
         db.query(StudentSkill, Skill)
         .join(Skill, Skill.id == StudentSkill.skill_id)

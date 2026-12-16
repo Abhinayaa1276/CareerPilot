@@ -3,9 +3,20 @@ import { ArrowUp } from "lucide-react";
 import { NAV_LINKS } from "../data/homepageData";
 import { Logo } from "./Logo";
 
-export function Footer() {
+export function Footer({ navigate }) {
   const scrollToTop = () => {
     window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleNavClick = (event, href) => {
+    if (window.location.pathname !== "/" && navigate) {
+      event.preventDefault();
+      navigate("/");
+      window.setTimeout(() => {
+        const el = document.getElementById(href.replace("#", ""));
+        if (el) el.scrollIntoView({ behavior: "smooth" });
+      }, 60);
+    }
   };
 
   return (
@@ -18,7 +29,7 @@ export function Footer() {
       <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
         <div className="flex flex-col gap-10 md:flex-row md:items-start md:justify-between">
           <div className="max-w-sm">
-            <Logo lightText />
+            <Logo lightText onClick={navigate ? () => navigate("/") : undefined} />
             <p className="mt-4 text-sm leading-relaxed text-slate-400">
               CareerPilot is an AI-powered career guidance and skill roadmap platform helping
               students discover strengths, close skill gaps, and track their growth.
@@ -35,6 +46,7 @@ export function Footer() {
                   <li key={link.href}>
                     <a
                       href={link.href}
+                      onClick={(e) => handleNavClick(e, link.href)}
                       className="text-sm text-slate-300 transition-all duration-200 hover:text-cyan-300 hover:underline underline-offset-4 focus:outline-none focus-visible:text-cyan-300"
                     >
                       {link.label}

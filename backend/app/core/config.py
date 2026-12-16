@@ -123,6 +123,13 @@ class Settings(BaseSettings):
     MCP_SERVER_NAME: str = "careerpilot-mcp"
     MCP_TIMEOUT_SECONDS: int = Field(default=30, ge=1, le=300)
 
+    CODE_SANDBOX_URL: str | None = None
+    CODE_SANDBOX_PROVIDER: str = "auto"
+    CODE_SANDBOX_API_KEY: str | None = None
+    CODE_EXEC_RATE_LIMIT_PER_MIN: int = Field(default=30, ge=5, le=300)
+    CODE_EXEC_MAX_CODE_BYTES: int = Field(default=32768, ge=1024, le=131072)
+    CODE_EXEC_MAX_STDIN_BYTES: int = Field(default=16384, ge=512, le=65536)
+
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE_PATH) if ENV_FILE_PATH.exists() else ".env",
         env_file_encoding="utf-8",

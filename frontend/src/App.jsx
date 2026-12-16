@@ -14,7 +14,6 @@ import { StudentRegisterPage } from "./pages/StudentRegisterPage";
 import { AdminLoginPage } from "./pages/AdminLoginPage";
 import { ForgotPasswordPage } from "./pages/ForgotPasswordPage";
 import { ResetPasswordPage } from "./pages/ResetPasswordPage";
-import { VerifyEmailPage } from "./pages/VerifyEmailPage";
 import { StudentDashboard } from "./pages/StudentDashboard";
 import { AdminDashboard } from "./pages/AdminDashboard";
 
@@ -31,7 +30,7 @@ function HomePage({ navigate }) {
         <CTASection navigate={navigate} />
         <ContactSection />
       </main>
-      <Footer />
+      <Footer navigate={navigate} />
     </div>
   );
 }
@@ -105,9 +104,6 @@ function AppRouter() {
   }
   if (path === "/reset-password") {
     return <ResetPasswordPage navigate={navigate} />;
-  }
-  if (path === "/verify-email") {
-    return <VerifyEmailPage navigate={navigate} />;
   }
   if (path === "/student/dashboard" && isAuthenticated && user?.role !== "admin") {
     return <StudentDashboard navigate={navigate} />;

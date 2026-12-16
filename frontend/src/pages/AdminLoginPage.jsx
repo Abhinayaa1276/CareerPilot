@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { ArrowLeft, Eye, EyeOff, Lock, Mail, ShieldCheck } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { ArrowLeft, CheckCircle2, Eye, EyeOff, Lock, Mail, ShieldCheck } from "lucide-react";
 import { Logo } from "../components/Logo";
 import { useAuth } from "../context/AuthContext";
 
@@ -10,11 +10,21 @@ export function AdminLoginPage({ navigate }) {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [flash, setFlash] = useState("");
+
+  useEffect(() => {
+    const msg = window.sessionStorage.getItem("careerpilot_auth_flash");
+    if (msg) {
+      setFlash(msg);
+      window.sessionStorage.removeItem("careerpilot_auth_flash");
+    }
+  }, []);
 
   const handleSubmit = async (event) => {
     event.preventDefault();
     if (submitting) return;
     setError("");
+    setFlash("");
 
     if (!email.trim() || !password) {
       setError("Please enter your administrator email and password.");
@@ -62,6 +72,16 @@ export function AdminLoginPage({ navigate }) {
           <div className="mt-5 rounded-xl border border-blue-100 bg-royal-50/70 px-3.5 py-2.5 text-xs text-navy-800">
             Admin accounts cannot self-register. Public sign-up is disabled for administrators.
           </div>
+
+          {flash && (
+            <div
+              role="status"
+              className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-700"
+            >
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              {flash}
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} noValidate className="mt-5 space-y-4">
             <div>

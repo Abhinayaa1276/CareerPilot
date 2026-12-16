@@ -94,6 +94,12 @@ class VerifyEmailOut(BaseModel):
     email: EmailStr
 
 
+class ResetTokenValidateOut(BaseModel):
+    valid: bool
+    masked_email: str
+    role: str
+
+
 class TokenOut(BaseModel):
     access_token: str
     token_type: str = "bearer"
