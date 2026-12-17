@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { Navbar } from "./components/Navbar";
 import { HeroSection } from "./components/HeroSection";
@@ -9,14 +9,38 @@ import { WhyChooseSection } from "./components/WhyChooseSection";
 import { CTASection } from "./components/CTASection";
 import { ContactSection } from "./components/ContactSection";
 import { Footer } from "./components/Footer";
-import { StudentLoginPage } from "./pages/StudentLoginPage";
-import { StudentRegisterPage } from "./pages/StudentRegisterPage";
-import { AdminLoginPage } from "./pages/AdminLoginPage";
-import { ForgotPasswordPage } from "./pages/ForgotPasswordPage";
-import { ResetPasswordPage } from "./pages/ResetPasswordPage";
-import { StudentDashboard } from "./pages/StudentDashboard";
-import { AdminDashboard } from "./pages/AdminDashboard";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { initThemeFromStorage } from "./utils/theme";
+
+const StudentLoginPage = lazy(() =>
+  import("./pages/StudentLoginPage").then((m) => ({ default: m.StudentLoginPage }))
+);
+const StudentRegisterPage = lazy(() =>
+  import("./pages/StudentRegisterPage").then((m) => ({ default: m.StudentRegisterPage }))
+);
+const AdminLoginPage = lazy(() =>
+  import("./pages/AdminLoginPage").then((m) => ({ default: m.AdminLoginPage }))
+);
+const ForgotPasswordPage = lazy(() =>
+  import("./pages/ForgotPasswordPage").then((m) => ({ default: m.ForgotPasswordPage }))
+);
+const ResetPasswordPage = lazy(() =>
+  import("./pages/ResetPasswordPage").then((m) => ({ default: m.ResetPasswordPage }))
+);
+const StudentDashboard = lazy(() =>
+  import("./pages/StudentDashboard").then((m) => ({ default: m.StudentDashboard }))
+);
+const AdminDashboard = lazy(() =>
+  import("./pages/AdminDashboard").then((m) => ({ default: m.AdminDashboard }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-500">
+      Loading page...
+    </div>
+  );
+}
 
 function HomePage({ navigate }) {
   return (
@@ -96,25 +120,53 @@ function AppRouter() {
   }
 
   if (path === "/student-login" || path === "/login") {
-    return <StudentLoginPage navigate={navigate} />;
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <StudentLoginPage navigate={navigate} />
+      </Suspense>
+    );
   }
   if (path === "/student-register" || path === "/register") {
-    return <StudentRegisterPage navigate={navigate} />;
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <StudentRegisterPage navigate={navigate} />
+      </Suspense>
+    );
   }
   if (path === "/admin-login") {
-    return <AdminLoginPage navigate={navigate} />;
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <AdminLoginPage navigate={navigate} />
+      </Suspense>
+    );
   }
   if (path === "/forgot-password") {
-    return <ForgotPasswordPage navigate={navigate} />;
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <ForgotPasswordPage navigate={navigate} />
+      </Suspense>
+    );
   }
   if (path === "/reset-password") {
-    return <ResetPasswordPage navigate={navigate} />;
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <ResetPasswordPage navigate={navigate} />
+      </Suspense>
+    );
   }
   if (path === "/student/dashboard" && isAuthenticated && user?.role !== "admin") {
-    return <StudentDashboard navigate={navigate} />;
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <StudentDashboard navigate={navigate} />
+      </Suspense>
+    );
   }
   if (path === "/admin/dashboard" && isAuthenticated && user?.role === "admin") {
-    return <AdminDashboard navigate={navigate} />;
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <AdminDashboard navigate={navigate} />
+      </Suspense>
+    );
   }
 
   return <HomePage navigate={navigate} />;
@@ -122,9 +174,11 @@ function AppRouter() {
 
 export function App() {
   return (
-    <AuthProvider>
-      <AppRouter />
-    </AuthProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <AppRouter />
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }
 

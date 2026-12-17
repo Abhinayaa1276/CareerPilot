@@ -53,7 +53,19 @@ class AgentStatusOut(BaseModel):
     langsmith_enabled: bool
     langsmith_project: str
     registered_agents: list[str]
+    mcp_tools: list[dict[str, Any]] = Field(default_factory=list)
     recent_executions: list[dict[str, Any]]
+
+
+class MCPCallRequest(BaseModel):
+    tool_name: str = Field(min_length=2, max_length=120)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class MCPCallResponse(BaseModel):
+    tool_name: str
+    status: str = "completed"
+    result: dict[str, Any]
 
 
 # --- Job Preparation Agent ---
@@ -236,12 +248,16 @@ class RoadmapTaskUpdateIn(BaseModel):
 
 # --- Daily Assessment Agent ---
 class AssessmentGenerateRequest(BaseModel):
-    category: Literal["daily", "topic", "job", "skill"] = "daily"
+    category: Literal["practical", "daily", "topic", "job", "skill"] = "practical"
+    branch_code: str | None = Field(default=None, max_length=40)
+    subject: str | None = Field(default=None, max_length=120)
     topic: str | None = Field(default=None, max_length=160)
     job_role: str | None = Field(default=None, max_length=160)
     difficulty: Literal["beginner", "intermediate", "advanced"] = "intermediate"
-    question_count: int = Field(default=6, ge=3, le=12)
-    duration_minutes: int = Field(default=15, ge=5, le=90)
+    answer_format: Literal["numerical", "written", "coding", "mcq", "short_answer"] | None = None
+    question_count: int = Field(default=5, ge=3, le=12)
+    duration_minutes: int = Field(default=20, ge=5, le=90)
+    use_llm: bool = False
 
 
 class AssessmentQuestionOut(BaseModel):
@@ -249,7 +265,15 @@ class AssessmentQuestionOut(BaseModel):
     assessment_id: int
     question: str
     question_type: str
+    answer_format: str = "mcq"
     difficulty: str
+    branch_code: str | None = None
+    subject: str | None = None
+    topic: str | None = None
+    unit: str | None = None
+    min_length: int | None = None
+    max_length: int | None = None
+    marks: float = 5.0
     options: list[str]
     skill_id: int | None = None
 
@@ -259,9 +283,18 @@ class AssessmentPackageOut(BaseModel):
     title: str
     description: str | None = None
     category: str
+    assessment_mode: str = "practical"
+    branch_code: str | None = None
+    subject: str | None = None
     topic: str
     difficulty: str
     duration_minutes: int
+    total_marks: float = 0.0
+    programming_required: bool | None = None
+    programming_reason: str | None = None
+    profile_incomplete: bool = False
+    profile_completion_prompt: str | None = None
+    supported_answer_formats: list[str] = Field(default_factory=list)
     questions: list[AssessmentQuestionOut]
     recommended_coding_questions: list[dict[str, Any]] = Field(default_factory=list)
     execution_mode: str = "structured_fallback"
@@ -269,7 +302,7 @@ class AssessmentPackageOut(BaseModel):
 
 class AssessmentAnswerIn(BaseModel):
     question_id: int
-    answer: str = Field(min_length=1, max_length=2000)
+    answer: str = Field(min_length=1, max_length=5000)
 
 
 class AssessmentSubmitRequest(BaseModel):
@@ -283,8 +316,14 @@ class AssessmentResultOut(BaseModel):
     attempt_id: int
     assessment_id: int
     topic: str
+    branch_code: str | None = None
+    subject: str | None = None
+    answer_format: str | None = None
     score: int
     total_questions: int
+    obtained_marks: float = 0.0
+    max_marks: float = 0.0
+    needs_review: bool = False
     percentage: float
     time_taken_seconds: int
     weak_topics: list[str]
@@ -296,15 +335,26 @@ class AssessmentResultOut(BaseModel):
 # --- Daily Quiz Agent ---
 class QuizGenerateRequest(BaseModel):
     topic: str | None = Field(default=None, max_length=160)
+    subject: str | None = Field(default=None, max_length=120)
+    branch_code: str | None = Field(default=None, max_length=40)
+    category: Literal["auto", "branch", "common"] = "auto"
     difficulty: Literal["easy", "medium", "hard"] = "medium"
     quiz_type: Literal["daily", "topic"] = "daily"
+    question_count: int = Field(default=8, ge=3, le=20)
+    negative_marking: float = Field(default=0.0, ge=0.0, le=2.0)
+    use_llm: bool = False
 
 
 class QuizQuestionOut(BaseModel):
     id: int
     question_format: str
     difficulty: str
+    branch_code: str | None = None
+    subject: str | None = None
+    category: str = "branch"
     topic: str
+    marks: float = 1.0
+    negative_marks: float = 0.0
     question_text: str
     options: list[str]
 
@@ -313,8 +363,13 @@ class QuizPackageOut(BaseModel):
     id: int
     title: str
     topic: str
+    branch_code: str | None = None
+    subject: str | None = None
+    category: str = "branch"
     difficulty: str
     quiz_type: str
+    duration_minutes: int = 10
+    negative_marking: float = 0.0
     scheduled_date: date
     status: str
     questions: list[QuizQuestionOut]
@@ -336,8 +391,16 @@ class QuizAttemptOut(BaseModel):
     attempt_id: int
     quiz_id: int
     topic: str
+    branch_code: str | None = None
+    subject: str | None = None
+    category: str | None = None
+    difficulty: str | None = None
     score: int
     total_questions: int
+    correct_count: int = 0
+    incorrect_count: int = 0
+    obtained_marks: float = 0.0
+    max_marks: float = 0.0
     percentage: float
     weak_topics: list[str]
     feedback: list[dict[str, Any]]
@@ -359,6 +422,8 @@ class StudentProgressOut(BaseModel):
     weak_topics: list[str]
     overall_progress_percent: float
     recommendation_summary: str
+    practical_analytics: dict[str, Any] = Field(default_factory=dict)
+    quiz_analytics: dict[str, Any] = Field(default_factory=dict)
 
 
 class ProgressAnalyticsOut(BaseModel):

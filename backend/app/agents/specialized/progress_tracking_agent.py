@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session
 
 from app.agents.llm_client import invoke_structured_llm
 from app.agents.student_context import safe_json_loads
+from app.models.assessment import AssessmentAnswer, AssessmentAttempt, AssessmentQuestion
+from app.models.coding import CodingAssessmentAttempt
 from app.models.module2 import (
     AssessmentResult,
     LearningRoadmap,
@@ -33,6 +35,8 @@ def run_progress_tracking_agent(
     db: Session,
     user: User,
     student_ctx: dict[str, Any],
+    *,
+    use_llm: bool = True,
 ) -> dict[str, Any]:
     """Compute real preparation analytics from SQLite records and persist StudentProgress."""
     student_skills = db.query(StudentSkill).filter(StudentSkill.user_id == user.id).all()
@@ -55,6 +59,90 @@ def run_progress_tracking_agent(
         else 0.0
     )
 
+    coding_attempts = (
+        db.query(CodingAssessmentAttempt)
+        .filter(CodingAssessmentAttempt.user_id == user.id)
+        .order_by(CodingAssessmentAttempt.id.desc())
+        .all()
+    )
+    submitted_coding = [c for c in coding_attempts if c.status in {"submitted", "auto_submitted"}]
+    coding_avg_score = (
+        round(sum(c.percentage for c in submitted_coding) / len(submitted_coding), 1)
+        if submitted_coding
+        else 0.0
+    )
+    coding_passed = sum(1 for c in submitted_coding if c.percentage >= 50.0)
+    coding_pass_rate = (
+        round((coding_passed / len(submitted_coding)) * 100.0, 1)
+        if submitted_coding
+        else 0.0
+    )
+
+    # Separate answer-format analytics (Numerical vs Written) without mixing with Coding or Quiz MCQ accuracy
+    answer_rows = (
+        db.query(AssessmentAnswer, AssessmentQuestion)
+        .join(AssessmentAttempt, AssessmentAttempt.id == AssessmentAnswer.attempt_id)
+        .join(AssessmentQuestion, AssessmentQuestion.id == AssessmentAnswer.question_id)
+        .filter(AssessmentAttempt.user_id == user.id)
+        .all()
+    )
+    num_scores: list[float] = []
+    wrt_scores: list[float] = []
+    practical_by_subject: dict[str, list[float]] = {}
+    practical_by_topic: dict[str, list[float]] = {}
+    practical_by_difficulty: dict[str, list[float]] = {}
+    for ans, q in answer_rows:
+        fmt = (getattr(q, "answer_format", None) or q.question_type or "mcq").lower()
+        max_m = float(getattr(ans, "max_marks", 1.0) or 1.0)
+        awarded = float(getattr(ans, "marks_awarded", 1.0 if ans.is_correct else 0.0) or 0.0)
+        pct_q = round((awarded / max_m) * 100.0, 1) if max_m > 0 else (100.0 if ans.is_correct else 0.0)
+        if fmt == "numerical":
+            num_scores.append(pct_q)
+        elif fmt == "written":
+            wrt_scores.append(pct_q)
+        subj_key = getattr(q, "subject", None) or "General"
+        topic_key = getattr(q, "topic", None) or subj_key
+        diff_key = (q.difficulty or "intermediate").lower()
+        practical_by_subject.setdefault(subj_key, []).append(pct_q)
+        practical_by_topic.setdefault(topic_key, []).append(pct_q)
+        practical_by_difficulty.setdefault(diff_key, []).append(pct_q)
+
+    for ar in assessment_rows:
+        if ar.subject and ar.subject not in practical_by_subject:
+            practical_by_subject[ar.subject] = [ar.percentage]
+
+    practical_analytics = {
+        "total_attempts": assessments_completed + len(coding_attempts),
+        "completed_assessments": assessments_completed + len(submitted_coding),
+        "written_and_numerical_completed": assessments_completed,
+        "coding_attempts": len(coding_attempts),
+        "coding_completed": len(submitted_coding),
+        "coding_score_avg": coding_avg_score,
+        "coding_pass_rate": coding_pass_rate,
+        "numerical_count": len(num_scores),
+        "numerical_score_avg": round(sum(num_scores) / len(num_scores), 1) if num_scores else 0.0,
+        "written_count": len(wrt_scores),
+        "written_score_avg": round(sum(wrt_scores) / len(wrt_scores), 1) if wrt_scores else 0.0,
+        "accuracy_percent": avg_assessment_score,
+        "completion_rate": (
+            round(((assessments_completed + len(submitted_coding)) / (assessments_completed + len(coding_attempts))) * 100.0, 1)
+            if (assessments_completed + len(coding_attempts)) > 0
+            else 0.0
+        ),
+        "by_subject": [
+            {"label": k, "avg_score": round(sum(v) / len(v), 1), "count": len(v)}
+            for k, v in practical_by_subject.items()
+        ],
+        "by_topic": [
+            {"label": k, "avg_score": round(sum(v) / len(v), 1), "count": len(v)}
+            for k, v in practical_by_topic.items()
+        ],
+        "by_difficulty": [
+            {"label": k, "avg_score": round(sum(v) / len(v), 1), "count": len(v)}
+            for k, v in practical_by_difficulty.items()
+        ],
+    }
+
     quiz_rows = (
         db.query(QuizAttempt)
         .filter(QuizAttempt.user_id == user.id)
@@ -67,6 +155,48 @@ def run_progress_tracking_agent(
         if quizzes_completed
         else 0.0
     )
+    quiz_correct = sum(int(getattr(q, "correct_count", 0) or q.score or 0) for q in quiz_rows)
+    quiz_total_q = sum(int(q.total_questions or 0) for q in quiz_rows)
+    quiz_incorrect = max(0, quiz_total_q - quiz_correct)
+    quiz_by_subj: dict[str, list[float]] = {}
+    quiz_by_diff: dict[str, list[float]] = {}
+    quiz_by_cat: dict[str, list[float]] = {}
+    for qa in quiz_rows:
+        s_key = getattr(qa, "subject", None) or (qa.quiz.subject if qa.quiz else None) or (qa.quiz.topic if qa.quiz else "General")
+        d_key = getattr(qa, "difficulty", None) or (qa.quiz.difficulty if qa.quiz else "medium")
+        c_key = getattr(qa, "category", None) or (qa.quiz.category if qa.quiz else "branch")
+        quiz_by_subj.setdefault(s_key, []).append(qa.percentage)
+        quiz_by_diff.setdefault(d_key, []).append(qa.percentage)
+        quiz_by_cat.setdefault(c_key, []).append(qa.percentage)
+
+    quiz_analytics = {
+        "total_quizzes": quizzes_completed,
+        "correct_answers": quiz_correct,
+        "incorrect_answers": quiz_incorrect,
+        "accuracy_percent": round((quiz_correct / quiz_total_q) * 100.0, 1) if quiz_total_q else 0.0,
+        "avg_score_percent": avg_quiz_score,
+        "by_subject": [
+            {"label": k, "avg_score": round(sum(v) / len(v), 1), "count": len(v)}
+            for k, v in quiz_by_subj.items()
+        ],
+        "by_difficulty": [
+            {"label": k, "avg_score": round(sum(v) / len(v), 1), "count": len(v)}
+            for k, v in quiz_by_diff.items()
+        ],
+        "by_category": [
+            {"label": k, "avg_score": round(sum(v) / len(v), 1), "count": len(v)}
+            for k, v in quiz_by_cat.items()
+        ],
+        "recent_trend": [
+            {
+                "id": qa.id,
+                "subject": getattr(qa, "subject", None) or (qa.quiz.topic if qa.quiz else "Quiz"),
+                "percentage": qa.percentage,
+                "completed_at": qa.completed_at,
+            }
+            for qa in quiz_rows[:8]
+        ],
+    }
 
     roadmaps = (
         db.query(LearningRoadmap)
@@ -131,23 +261,26 @@ def run_progress_tracking_agent(
         else student_ctx.get("target_job_role", "your target career")
     )
 
-    llm_out, mode, run_id = invoke_structured_llm(
-        system_prompt=(
-            "You are the CareerPilot Progress Tracking Agent. Generate concise, motivating, "
-            "honest recommendations based ONLY on the supplied metrics—never invent unrecorded scores."
-        ),
-        user_prompt=(
-            f"Target: {target_label}\n"
-            f"Roadmap Completion: {roadmap_completion_percent}% ({completed_tasks}/{len(all_tasks)} tasks)\n"
-            f"Assessments Completed: {assessments_completed} (Avg: {avg_assessment_score}%)\n"
-            f"Quizzes Completed: {quizzes_completed} (Avg: {avg_quiz_score}%)\n"
-            f"Skills Learned: {learned_count} | Remaining Gap Skills: {remaining_count}\n"
-            f"Strong Topics: {strong_topics[:5]} | Weak Topics: {weak_topics[:5]}\n"
-            "Return recommendation_summary (1-2 sentences) and 3 actionable recommendations."
-        ),
-        schema_model=_LLMProgressAdvice,
-        run_name="progress_tracking_agent",
-    )
+    if use_llm:
+        llm_out, mode, run_id = invoke_structured_llm(
+            system_prompt=(
+                "You are the CareerPilot Progress Tracking Agent. Generate concise, motivating, "
+                "honest recommendations based ONLY on the supplied metrics—never invent unrecorded scores."
+            ),
+            user_prompt=(
+                f"Target: {target_label}\n"
+                f"Roadmap Completion: {roadmap_completion_percent}% ({completed_tasks}/{len(all_tasks)} tasks)\n"
+                f"Assessments Completed: {assessments_completed} (Avg: {avg_assessment_score}%)\n"
+                f"Quizzes Completed: {quizzes_completed} (Avg: {avg_quiz_score}%)\n"
+                f"Skills Learned: {learned_count} | Remaining Gap Skills: {remaining_count}\n"
+                f"Strong Topics: {strong_topics[:5]} | Weak Topics: {weak_topics[:5]}\n"
+                "Return recommendation_summary (1-2 sentences) and 3 actionable recommendations."
+            ),
+            schema_model=_LLMProgressAdvice,
+            run_name="progress_tracking_agent",
+        )
+    else:
+        llm_out, mode, run_id = None, "structured_fallback", None
 
     if llm_out is not None:
         summary_text = llm_out.recommendation_summary
@@ -229,6 +362,8 @@ def run_progress_tracking_agent(
             "weak_topics": weak_topics[:8],
             "overall_progress_percent": record.overall_progress_percent,
             "recommendation_summary": record.recommendation_summary,
+            "practical_analytics": practical_analytics,
+            "quiz_analytics": quiz_analytics,
         },
         "recent_assessments": [
             {

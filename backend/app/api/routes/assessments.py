@@ -16,7 +16,12 @@ router = APIRouter()
 
 @router.get("/")
 def list_assessments(db: Session = Depends(get_db)):
-    return db.query(Assessment).order_by(Assessment.id.desc()).all()
+    return (
+        db.query(Assessment)
+        .filter(Assessment.assessment_mode != "question_bank")
+        .order_by(Assessment.id.desc())
+        .all()
+    )
 
 
 @router.post("/", status_code=201)

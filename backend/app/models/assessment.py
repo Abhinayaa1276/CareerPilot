@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base, TimestampMixin
@@ -27,6 +27,23 @@ class Assessment(TimestampMixin, Base):
     difficulty: Mapped[str] = mapped_column(
         String(30), default="intermediate", server_default=text("'intermediate'"), nullable=False
     )
+    assessment_mode: Mapped[str] = mapped_column(
+        String(40), default="practical", server_default=text("'practical'"), index=True, nullable=False
+    )
+    branch_code: Mapped[str | None] = mapped_column(String(40), index=True, nullable=True)
+    subject: Mapped[str | None] = mapped_column(String(120), index=True, nullable=True)
+    topic: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    target_role: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    duration_minutes: Mapped[int] = mapped_column(
+        Integer, default=20, server_default=text("20"), nullable=False
+    )
+    total_marks: Mapped[float] = mapped_column(
+        Float, default=0.0, server_default=text("0"), nullable=False
+    )
+    is_published: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("1"), nullable=False
+    )
+    created_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     career: Mapped["Career | None"] = relationship(back_populates="assessments")
     questions: Mapped[list["AssessmentQuestion"]] = relationship(
@@ -56,6 +73,42 @@ class AssessmentQuestion(TimestampMixin, Base):
     explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
     skill_id: Mapped[int | None] = mapped_column(
         ForeignKey("skills.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    assessment_category: Mapped[str] = mapped_column(
+        String(40), default="practical", server_default=text("'practical'"), nullable=False
+    )
+    branch_code: Mapped[str | None] = mapped_column(String(40), index=True, nullable=True)
+    subject: Mapped[str | None] = mapped_column(String(120), index=True, nullable=True)
+    topic: Mapped[str | None] = mapped_column(String(160), index=True, nullable=True)
+    related_roles_json: Mapped[str] = mapped_column(
+        Text, default="[]", server_default=text("'[]'"), nullable=False
+    )
+    answer_format: Mapped[str] = mapped_column(
+        String(40), default="mcq", server_default=text("'mcq'"), nullable=False
+    )
+    programming_required: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("0"), nullable=False
+    )
+    unit: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    expected_numeric: Mapped[float | None] = mapped_column(Float, nullable=True)
+    tolerance: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rubric_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    min_length: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_length: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    marks: Mapped[float] = mapped_column(
+        Float, default=5.0, server_default=text("5"), nullable=False
+    )
+    question_source: Mapped[str] = mapped_column(
+        String(30), default="curated", server_default=text("'curated'"), nullable=False
+    )
+    verification_status: Mapped[str] = mapped_column(
+        String(30), default="verified", server_default=text("'verified'"), nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("1"), nullable=False
+    )
+    is_bank_item: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("0"), index=True, nullable=False
     )
 
     assessment: Mapped["Assessment"] = relationship(back_populates="questions")
@@ -104,6 +157,16 @@ class AssessmentAnswer(TimestampMixin, Base):
     )
     answer: Mapped[str] = mapped_column(Text, nullable=False)
     is_correct: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    marks_awarded: Mapped[float] = mapped_column(
+        Float, default=0.0, server_default=text("0"), nullable=False
+    )
+    max_marks: Mapped[float] = mapped_column(
+        Float, default=1.0, server_default=text("1"), nullable=False
+    )
+    evaluation_status: Mapped[str] = mapped_column(
+        String(30), default="evaluated", server_default=text("'evaluated'"), nullable=False
+    )
+    feedback: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     attempt: Mapped["AssessmentAttempt"] = relationship(back_populates="answers")
     question: Mapped["AssessmentQuestion"] = relationship(back_populates="answers")

@@ -5,26 +5,33 @@ from collections import Counter
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session, joinedload
 
+from app.agents.student_context import safe_json_loads
 from app.api.deps import require_permission
 from app.core.database import get_db
-from app.models.assessment import Assessment
+from app.models.assessment import Assessment, AssessmentAttempt
 from app.models.career import Career
 from app.models.coding import CodingAssessmentAttempt
 from app.models.contact import ContactInquiry
 from app.models.module2 import (
     AgentExecutionLog,
     AssessmentResult,
+    CareerGoal,
     LearningRoadmap,
+    Quiz,
     QuizAttempt,
     RoadmapTask,
+    SkillDevelopmentModule,
+    StudentProgress,
 )
+from app.models.progress import Progress
 from app.models.resource import LearningResource
 from app.models.roadmap import Roadmap, RoadmapStep
 from app.models.settings_support import SupportTicket
-from app.models.skill import Skill
+from app.models.skill import Skill, StudentSkill
+from app.models.skill_gap import SkillGap
 from app.models.user import StudentProfile, User
 from app.schemas.admin import (
     AdminDashboardStatsOut,
@@ -95,6 +102,233 @@ def get_student(
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
     return student
+
+
+@router.get("/students/{student_id}/full-profile")
+def get_student_full_profile(
+    student_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("students:read")),
+):
+    """Return full integrated student profile for authorized Student Management inspection."""
+    student = (
+        db.query(User)
+        .options(joinedload(User.profile))
+        .filter(User.id == student_id, User.role == "student")
+        .first()
+    )
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    recorded_skills_rows = (
+        db.query(StudentSkill, Skill)
+        .join(Skill, Skill.id == StudentSkill.skill_id)
+        .filter(StudentSkill.user_id == student.id)
+        .order_by(StudentSkill.proficiency.desc(), Skill.name.asc())
+        .all()
+    )
+    recorded_skills = [
+        {
+            "skill_id": skill.id,
+            "name": skill.name,
+            "category": skill.category,
+            "proficiency": ss.proficiency,
+            "status": ss.status or ("completed" if ss.proficiency >= 4 else "learning"),
+        }
+        for ss, skill in recorded_skills_rows
+    ]
+
+    gap_rows = (
+        db.query(SkillGap, Skill)
+        .join(Skill, Skill.id == SkillGap.skill_id)
+        .filter(SkillGap.user_id == student.id)
+        .order_by(SkillGap.gap_score.desc())
+        .all()
+    )
+    skill_gaps = [
+        {
+            "id": sg.id,
+            "skill_name": skill.name,
+            "current_level": sg.current_level,
+            "target_level": sg.target_level,
+            "gap_score": sg.gap_score,
+            "priority": sg.priority,
+            "recommendation": sg.recommendation,
+        }
+        for sg, skill in gap_rows
+    ]
+
+    dev_modules = (
+        db.query(SkillDevelopmentModule)
+        .filter(SkillDevelopmentModule.user_id == student.id)
+        .all()
+    )
+    dev_completed = sum(1 for m in dev_modules if m.completed)
+
+    # Assessment history (written + coding + quizzes)
+    m2_results = (
+        db.query(AssessmentResult)
+        .filter(AssessmentResult.user_id == student.id)
+        .order_by(AssessmentResult.id.desc())
+        .limit(15)
+        .all()
+    )
+    coding_attempts = (
+        db.query(CodingAssessmentAttempt)
+        .filter(CodingAssessmentAttempt.user_id == student.id)
+        .order_by(CodingAssessmentAttempt.id.desc())
+        .limit(15)
+        .all()
+    )
+    quiz_attempts = (
+        db.query(QuizAttempt, Quiz)
+        .join(Quiz, Quiz.id == QuizAttempt.quiz_id)
+        .filter(QuizAttempt.user_id == student.id)
+        .order_by(QuizAttempt.id.desc())
+        .limit(15)
+        .all()
+    )
+    linked_attempt_ids = {r.attempt_id for r in m2_results}
+    legacy_attempts = (
+        db.query(AssessmentAttempt, Assessment)
+        .join(Assessment, Assessment.id == AssessmentAttempt.assessment_id)
+        .filter(
+            AssessmentAttempt.user_id == student.id,
+            ~AssessmentAttempt.id.in_(linked_attempt_ids) if linked_attempt_ids else True,
+        )
+        .order_by(AssessmentAttempt.id.desc())
+        .limit(10)
+        .all()
+    )
+
+    assessment_history = {
+        "written_results": [
+            {
+                "id": r.id,
+                "topic": r.topic,
+                "category": r.assessment_category,
+                "score": r.score,
+                "total": r.total_questions,
+                "percentage": r.percentage,
+                "created_at": r.created_at,
+            }
+            for r in m2_results
+        ]
+        + [
+            {
+                "id": att.id,
+                "topic": asmt.title,
+                "category": "written",
+                "score": att.score,
+                "total": att.total_questions,
+                "percentage": round((att.score / att.total_questions) * 100.0, 1)
+                if att.total_questions
+                else 0.0,
+                "created_at": att.submitted_at or att.created_at,
+            }
+            for att, asmt in legacy_attempts
+        ],
+        "coding_attempts": [
+            {
+                "id": ca.id,
+                "title": ca.title,
+                "difficulty": ca.difficulty,
+                "language": ca.default_language,
+                "status": ca.status,
+                "obtained_marks": ca.obtained_marks,
+                "total_marks": ca.total_marks,
+                "percentage": ca.percentage,
+                "created_at": ca.submitted_at or ca.started_at,
+            }
+            for ca in coding_attempts
+        ],
+        "quiz_attempts": [
+            {
+                "id": qa.id,
+                "topic": qz.topic,
+                "difficulty": qz.difficulty,
+                "score": qa.score,
+                "total_questions": qa.total_questions,
+                "percentage": qa.percentage,
+                "completed_at": qa.completed_at,
+            }
+            for qa, qz in quiz_attempts
+        ],
+    }
+
+    m2_roadmaps = (
+        db.query(LearningRoadmap)
+        .filter(LearningRoadmap.user_id == student.id)
+        .order_by(LearningRoadmap.id.desc())
+        .all()
+    )
+    learning_roadmaps = []
+    for lrm in m2_roadmaps:
+        tasks = db.query(RoadmapTask).filter(RoadmapTask.roadmap_id == lrm.id).all()
+        done = sum(1 for t in tasks if t.completed)
+        total_t = len(tasks)
+        learning_roadmaps.append(
+            {
+                "id": lrm.id,
+                "title": lrm.title,
+                "roadmap_type": lrm.roadmap_type,
+                "target": lrm.target_job_or_skill,
+                "learning_phase": lrm.learning_phase,
+                "completion_status": lrm.completion_status,
+                "completed_tasks": done,
+                "total_tasks": total_t,
+                "completion_percent": round((done / total_t) * 100.0, 1) if total_t else 0.0,
+                "estimated_duration": lrm.estimated_duration,
+            }
+        )
+
+    study_rows = (
+        db.query(Progress)
+        .filter(Progress.user_id == student.id)
+        .order_by(Progress.activity_date.desc(), Progress.id.desc())
+        .limit(15)
+        .all()
+    )
+    study_activity = [
+        {
+            "id": p.id,
+            "activity": p.activity,
+            "progress_percent": p.progress_percent,
+            "status": p.status,
+            "activity_date": p.activity_date.isoformat() if p.activity_date else None,
+        }
+        for p in study_rows
+    ]
+
+    progress_row = (
+        db.query(StudentProgress).filter(StudentProgress.user_id == student.id).first()
+    )
+    progress_summary = {
+        "overall_progress_percent": progress_row.overall_progress_percent if progress_row else 0.0,
+        "assessments_completed": progress_row.assessments_completed if progress_row else len(m2_results),
+        "avg_assessment_score": progress_row.avg_assessment_score if progress_row else 0.0,
+        "quizzes_completed": progress_row.quizzes_completed if progress_row else len(quiz_attempts),
+        "avg_quiz_score": progress_row.avg_quiz_score if progress_row else 0.0,
+        "roadmap_completion_percent": progress_row.roadmap_completion_percent if progress_row else 0.0,
+        "weekly_activity_count": progress_row.weekly_activity_count if progress_row else len(study_rows),
+        "strong_topics": safe_json_loads(progress_row.strong_topics_json, []) if progress_row else [],
+        "weak_topics": safe_json_loads(progress_row.weak_topics_json, []) if progress_row else [],
+        "recommendation_summary": progress_row.recommendation_summary if progress_row else "",
+    }
+
+    return {
+        "student": AdminStudentOut.model_validate(student),
+        "recorded_skills": recorded_skills,
+        "skill_analysis": {
+            "gaps": skill_gaps,
+            "development_modules_total": len(dev_modules),
+            "development_modules_completed": dev_completed,
+        },
+        "assessment_history": assessment_history,
+        "learning_roadmaps": learning_roadmaps,
+        "study_activity": study_activity,
+        "progress": progress_summary,
+    }
 
 
 @router.put("/students/{student_id}", response_model=AdminStudentOut)
@@ -203,42 +437,79 @@ def _compute_real_analytics(db: Session) -> dict:
 
     total_careers = db.query(Career).count()
     total_skills = db.query(Skill).count()
-    total_assessments = db.query(Assessment).count()
+    total_assessments = db.query(Assessment).filter(Assessment.assessment_mode != "question_bank").count()
     total_resources = db.query(LearningResource).count()
 
-    # Legacy Module 1 roadmaps + Module 2 LearningRoadmaps (deduplicated metrics)
-    legacy_roadmaps = db.query(Roadmap).all()
+    # Legacy Module 1 roadmaps + Module 2 LearningRoadmaps (deduplicated metrics via grouped queries)
+    legacy_roadmaps = db.query(Roadmap.id, Roadmap.status).all()
+    legacy_step_stats = {
+        rid: (int(total or 0), int(done or 0))
+        for rid, total, done in (
+            db.query(
+                RoadmapStep.roadmap_id,
+                func.count(RoadmapStep.id),
+                func.coalesce(func.sum(case((RoadmapStep.completed.is_(True), 1), else_=0)), 0),
+            )
+            .group_by(RoadmapStep.roadmap_id)
+            .all()
+        )
+    }
     completed_legacy_roadmaps = 0
-    for rm in legacy_roadmaps:
-        if rm.status == "completed":
+    for rm_id, rm_status in legacy_roadmaps:
+        if rm_status == "completed":
             completed_legacy_roadmaps += 1
             continue
-        steps = db.query(RoadmapStep).filter(RoadmapStep.roadmap_id == rm.id).all()
-        if steps and all(step.completed for step in steps):
+        tot_s, done_s = legacy_step_stats.get(rm_id, (0, 0))
+        if tot_s > 0 and done_s == tot_s:
             completed_legacy_roadmaps += 1
 
-    m2_roadmaps = db.query(LearningRoadmap).all()
+    m2_roadmaps = db.query(LearningRoadmap.id, LearningRoadmap.completion_status).all()
+    m2_task_stats = {
+        rid: (int(total or 0), int(done or 0))
+        for rid, total, done in (
+            db.query(
+                RoadmapTask.roadmap_id,
+                func.count(RoadmapTask.id),
+                func.coalesce(func.sum(case((RoadmapTask.completed.is_(True), 1), else_=0)), 0),
+            )
+            .group_by(RoadmapTask.roadmap_id)
+            .all()
+        )
+    }
     m2_total = len(m2_roadmaps)
     completed_learning_roadmaps = 0
     in_progress_learning_roadmaps = 0
     total_roadmap_tasks = 0
     completed_roadmap_tasks = 0
-    for lrm in m2_roadmaps:
-        tasks = db.query(RoadmapTask).filter(RoadmapTask.roadmap_id == lrm.id).all()
-        total_roadmap_tasks += len(tasks)
-        completed_roadmap_tasks += sum(1 for t in tasks if t.completed)
-        if lrm.completion_status == "completed" or (tasks and all(t.completed for t in tasks)):
+    for lrm_id, lrm_status in m2_roadmaps:
+        tot_t, done_t = m2_task_stats.get(lrm_id, (0, 0))
+        total_roadmap_tasks += tot_t
+        completed_roadmap_tasks += done_t
+        if lrm_status == "completed" or (tot_t > 0 and done_t == tot_t):
             completed_learning_roadmaps += 1
         else:
             in_progress_learning_roadmaps += 1
 
-    # Daily / Written Assessment results & trend
+    # Daily / Written Assessment results & trend (deduplicated across AssessmentResult and standalone AssessmentAttempt)
     assessment_results = db.query(AssessmentResult).all()
-    daily_assessment_completions = len(assessment_results)
+    linked_attempt_ids = {ar.attempt_id for ar in assessment_results if ar.attempt_id}
+    standalone_attempts = (
+        db.query(AssessmentAttempt)
+        .filter(
+            AssessmentAttempt.status == "submitted",
+            ~AssessmentAttempt.id.in_(linked_attempt_ids) if linked_attempt_ids else True,
+        )
+        .all()
+    )
+    daily_assessment_completions = len(assessment_results) + len(standalone_attempts)
     assessment_trend_counter: Counter[str] = Counter()
     for ar in assessment_results:
         if ar.created_at:
             assessment_trend_counter[ar.created_at.strftime("%Y-%m-%d")] += 1
+    for att in standalone_attempts:
+        ts = att.submitted_at or att.created_at
+        if ts:
+            assessment_trend_counter[ts.strftime("%Y-%m-%d")] += 1
 
     # Coding assessment attempts & pass rate
     coding_attempts = db.query(CodingAssessmentAttempt).all()
@@ -279,7 +550,19 @@ def _compute_real_analytics(db: Session) -> dict:
     agent_breakdown = Counter(log.agent_name for log in agent_logs)
 
     quiz_attempts_count = db.query(QuizAttempt).count()
-    total_career_goals = len(student_goals) if student_goals else total_careers
+    # Deduplicated career goals across active CareerGoal rows + student profiles without duplicate counting
+    active_goals = db.query(CareerGoal).filter(CareerGoal.status == "active").all()
+    goal_pairs: set[tuple[int, str]] = set()
+    for cg in active_goals:
+        label = (cg.target_role or cg.target_skill or cg.target_exam or "").strip().lower()
+        if label:
+            goal_pairs.add((cg.user_id, label))
+    for s in students:
+        if s.profile:
+            pref = (s.profile.target_job_role or s.profile.career_goal or "").strip().lower()
+            if pref:
+                goal_pairs.add((s.id, pref))
+    total_career_goals = len(goal_pairs)
 
     reg_trends = [
         {"label": day, "date": day, "count": cnt}

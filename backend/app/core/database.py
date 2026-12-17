@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
-from sqlalchemy import DateTime, create_engine, func, text
+from sqlalchemy import DateTime, create_engine, event, func, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -18,8 +18,23 @@ def build_engine(database_url: str | None = None) -> Engine:
     url = database_url or settings.normalized_database_url
 
     if url.startswith("sqlite"):
-        connect_args = {"check_same_thread": False}
-        return create_engine(url, connect_args=connect_args, pool_pre_ping=True)
+        connect_args = {"check_same_thread": False, "timeout": 15}
+        sqlite_engine = create_engine(url, connect_args=connect_args, pool_pre_ping=True)
+
+        @event.listens_for(sqlite_engine, "connect")
+        def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
+            cursor = dbapi_connection.cursor()
+            try:
+                cursor.execute("PRAGMA foreign_keys=ON")
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
+                cursor.execute("PRAGMA temp_store=MEMORY")
+                cursor.execute("PRAGMA cache_size=-32000")
+                cursor.execute("PRAGMA busy_timeout=5000")
+            finally:
+                cursor.close()
+
+        return sqlite_engine
 
     parts = urlsplit(url)
     query_params = {k.lower(): v for k, v in parse_qsl(parts.query, keep_blank_values=True)}

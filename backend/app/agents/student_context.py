@@ -5,7 +5,10 @@ import json
 import re
 from typing import Any
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
+
+from app.core.config import settings
 
 from app.models.career_recommendation import AcademicBranch
 from app.models.module2 import (
@@ -34,8 +37,15 @@ PROFICIENCY_LABELS = {
 }
 
 
+_SEEDED_ENGINE_IDS: set[int] = set()
+
+
 def ensure_catalog_seeded(db: Session) -> None:
     """Seed Module 2 job roles, skills, branches, GATE papers, exams, and verified resources on first access."""
+    bind = db.get_bind()
+    bind_id = id(bind) if bind is not None else 0
+    if settings.APP_ENV != "test" and bind_id in _SEEDED_ENGINE_IDS:
+        return
     if db.query(JobRole.id).first() is None:
         seed_module2_catalog(db)
     else:
@@ -43,6 +53,8 @@ def ensure_catalog_seeded(db: Session) -> None:
             seed_career_recommendations_catalog(db)
         if db.query(ExamCatalog).filter(ExamCatalog.exam_code == "EC").first() is None:
             seed_branch_exams_and_resources(db)
+    if settings.APP_ENV != "test" and bind_id:
+        _SEEDED_ENGINE_IDS.add(bind_id)
 
 
 def parse_profile_skill_tokens(profile: StudentProfile | None) -> dict[str, int]:
@@ -112,9 +124,16 @@ def load_student_context(db: Session, user: User) -> dict[str, Any]:
             skill_levels[mkey]["status"] = "learning"
 
     # Include skills listed on StudentProfile if not explicitly rated in student_skills yet
-    for key, level in parse_profile_skill_tokens(profile).items():
+    parsed_profile_skills = parse_profile_skill_tokens(profile)
+    missing_keys = [k for k in parsed_profile_skills if k not in skill_levels]
+    db_skill_by_name: dict[str, Skill] = {}
+    if missing_keys:
+        matched_skills = db.query(Skill).filter(func.lower(Skill.name).in_(missing_keys)).all()
+        db_skill_by_name = {sk.name.lower(): sk for sk in matched_skills}
+
+    for key, level in parsed_profile_skills.items():
         if key not in skill_levels:
-            db_skill = db.query(Skill).filter(Skill.name.ilike(key)).first()
+            db_skill = db_skill_by_name.get(key)
             display_name = db_skill.name if db_skill else key.title()
             skill_levels[key] = {
                 "skill_id": db_skill.id if db_skill else None,

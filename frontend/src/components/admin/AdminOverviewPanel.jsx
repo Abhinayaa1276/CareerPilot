@@ -123,9 +123,7 @@ export function AdminOverviewPanel({ stats, analytics, students = [], canViewStu
     },
   ];
 
-  const codingPerf = analytics?.coding_performance || {};
   const roadmapStats = analytics?.roadmap_completion_stats || {};
-  const aiStats = analytics?.ai_execution_stats || {};
 
   return (
     <div className="space-y-6">
@@ -154,11 +152,11 @@ export function AdminOverviewPanel({ stats, analytics, students = [], canViewStu
         })}
       </div>
 
-      {/* Live Analytics Charts Grid */}
+      {/* 5 Core Dashboard Charts */}
       <div className="grid gap-5 lg:grid-cols-2">
         <BarDistribution
           title="Student Registration Trends"
-          subtitle="Monthly student sign-ups recorded in database"
+          subtitle="Student sign-ups recorded in database"
           items={analytics?.registration_trends || []}
           emptyText="No student registration timestamps recorded yet."
           colorClass="bg-royal-600"
@@ -166,14 +164,14 @@ export function AdminOverviewPanel({ stats, analytics, students = [], canViewStu
 
         <BarDistribution
           title="Assessment Completion Trends"
-          subtitle="Written, AI daily, quiz, and coding submissions per month"
+          subtitle="Daily and written assessment submissions recorded"
           items={analytics?.assessment_completion_trends || []}
           emptyText="No assessment completions recorded yet."
           colorClass="bg-indigo-600"
         />
 
         <BarDistribution
-          title="Department / Branch Distribution"
+          title="Branch Distribution"
           subtitle="Registered students grouped by academic branch"
           items={stats?.department_breakdown || []}
           emptyText="No department records yet."
@@ -192,115 +190,38 @@ export function AdminOverviewPanel({ stats, analytics, students = [], canViewStu
         />
       </div>
 
-      {/* Coding, Roadmap & AI Execution Summaries */}
-      <div className="grid gap-5 lg:grid-cols-3">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display text-sm font-bold text-navy-900">
-              Coding Assessment Performance
-            </h3>
-            <Code2 className="h-4 w-4 text-royal-600" />
-          </div>
-          <div className="grid grid-cols-2 gap-3 text-xs">
-            <div className="rounded-xl bg-slate-50 p-3">
-              <p className="text-slate-500">Total Attempts</p>
-              <p className="mt-1 text-lg font-bold text-navy-900">{codingPerf.total_attempts ?? 0}</p>
-            </div>
-            <div className="rounded-xl bg-emerald-50 p-3">
-              <p className="text-emerald-700">Pass Rate</p>
-              <p className="mt-1 text-lg font-bold text-emerald-700">{codingPerf.pass_rate ?? 0}%</p>
-            </div>
-            <div className="rounded-xl bg-slate-50 p-3">
-              <p className="text-slate-500">Submitted</p>
-              <p className="mt-1 font-bold text-navy-900">{codingPerf.submitted_count ?? 0}</p>
-            </div>
-            <div className="rounded-xl bg-slate-50 p-3">
-              <p className="text-slate-500">Passed ({"\u2265"}50%)</p>
-              <p className="mt-1 font-bold text-navy-900">{codingPerf.passed_count ?? 0}</p>
-            </div>
-          </div>
-          {(codingPerf.by_difficulty || []).length > 0 && (
-            <div className="pt-2 border-t border-slate-100 space-y-1.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                By Difficulty
-              </p>
-              {codingPerf.by_difficulty.map((d) => (
-                <div key={d.label} className="flex justify-between text-xs text-slate-600">
-                  <span className="capitalize font-medium">{d.label}</span>
-                  <span className="font-semibold text-navy-900">{d.count}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
-          <div className="flex items-center justify-between">
+      {/* Learning Roadmap Statistics */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
             <h3 className="font-display text-sm font-bold text-navy-900">
               Learning Roadmap Statistics
             </h3>
-            <GraduationCap className="h-4 w-4 text-cyan-600" />
+            <p className="text-xs text-slate-500">
+              Detailed coding performance and AI breakdowns live in Assessment Management and AI &amp; System Health.
+            </p>
           </div>
-          <div className="grid grid-cols-2 gap-3 text-xs">
-            <div className="rounded-xl bg-slate-50 p-3">
-              <p className="text-slate-500">Total Roadmaps</p>
-              <p className="mt-1 text-lg font-bold text-navy-900">{roadmapStats.total_roadmaps ?? 0}</p>
-            </div>
-            <div className="rounded-xl bg-cyan-50 p-3">
-              <p className="text-cyan-800">Completed</p>
-              <p className="mt-1 text-lg font-bold text-cyan-800">{roadmapStats.completed_roadmaps ?? 0}</p>
-            </div>
-            <div className="rounded-xl bg-slate-50 p-3">
-              <p className="text-slate-500">Active</p>
-              <p className="mt-1 font-bold text-navy-900">{roadmapStats.active_roadmaps ?? 0}</p>
-            </div>
-            <div className="rounded-xl bg-slate-50 p-3">
-              <p className="text-slate-500">Tasks Done</p>
-              <p className="mt-1 font-bold text-navy-900">
-                {roadmapStats.completed_tasks ?? 0}/{roadmapStats.total_tasks ?? 0}
-              </p>
-            </div>
-          </div>
+          <GraduationCap className="h-5 w-5 text-cyan-600" />
         </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display text-sm font-bold text-navy-900">
-              AI Agent Executions
-            </h3>
-            <Bot className="h-4 w-4 text-royal-600" />
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div className="rounded-xl bg-slate-50 p-3">
+            <p className="text-slate-500">Total Roadmaps</p>
+            <p className="mt-1 text-lg font-bold text-navy-900">{roadmapStats.total_roadmaps ?? 0}</p>
           </div>
-          <div className="grid grid-cols-2 gap-3 text-xs">
-            <div className="rounded-xl bg-slate-50 p-3">
-              <p className="text-slate-500">Total Runs</p>
-              <p className="mt-1 text-lg font-bold text-navy-900">{aiStats.total_executions ?? 0}</p>
-            </div>
-            <div className="rounded-xl bg-amber-50 p-3">
-              <p className="text-amber-800">Fallback Rate</p>
-              <p className="mt-1 text-lg font-bold text-amber-800">{aiStats.fallback_rate ?? 0}%</p>
-            </div>
-            <div className="rounded-xl bg-slate-50 p-3">
-              <p className="text-slate-500">LLM Runs</p>
-              <p className="mt-1 font-bold text-navy-900">{aiStats.llm_count ?? 0}</p>
-            </div>
-            <div className="rounded-xl bg-slate-50 p-3">
-              <p className="text-slate-500">Structured Fallback</p>
-              <p className="mt-1 font-bold text-navy-900">{aiStats.fallback_count ?? 0}</p>
-            </div>
+          <div className="rounded-xl bg-cyan-50 p-3">
+            <p className="text-cyan-800">Completed</p>
+            <p className="mt-1 text-lg font-bold text-cyan-800">{roadmapStats.completed_roadmaps ?? 0}</p>
           </div>
-          {(aiStats.by_agent || []).length > 0 && (
-            <div className="pt-2 border-t border-slate-100 space-y-1.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                Top Agents
-              </p>
-              {aiStats.by_agent.slice(0, 4).map((a) => (
-                <div key={a.label} className="flex justify-between text-xs text-slate-600">
-                  <span className="truncate pr-2 font-medium">{a.label}</span>
-                  <span className="font-semibold text-navy-900">{a.count}</span>
-                </div>
-              ))}
-            </div>
-          )}
+          <div className="rounded-xl bg-slate-50 p-3">
+            <p className="text-slate-500">Active</p>
+            <p className="mt-1 text-lg font-bold text-navy-900">{roadmapStats.active_roadmaps ?? 0}</p>
+          </div>
+          <div className="rounded-xl bg-slate-50 p-3">
+            <p className="text-slate-500">Tasks Done</p>
+            <p className="mt-1 text-lg font-bold text-navy-900">
+              {roadmapStats.completed_tasks ?? 0}/{roadmapStats.total_tasks ?? 0}
+            </p>
+          </div>
         </div>
       </div>
 

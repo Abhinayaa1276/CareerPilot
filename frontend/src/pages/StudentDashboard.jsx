@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   Award,
   BookOpen,
@@ -23,27 +23,6 @@ import {
 import { Logo } from "../components/Logo";
 import { ProfileMenuButton } from "../components/ProfileMenuButton";
 import { SearchFilterInput } from "../components/SearchFilterInput";
-import { AdvancedChatbotPanel } from "../components/student/AdvancedChatbotPanel";
-import { BadgesShowcasePanel } from "../components/student/BadgesShowcasePanel";
-import { CareerRecommendationsPanel } from "../components/student/CareerRecommendationsPanel";
-import {
-  ExamPreparationPanel,
-  JobPreparationPanel,
-} from "../components/student/JobExamPrepPanels";
-import {
-  MultiAgentOrchestratorPanel,
-  ProgressTrackingPanel,
-} from "../components/student/ProgressOrchestratorPanels";
-import {
-  DailyAssessmentsPanel,
-  DailyQuizzesPanel,
-  PersonalizedRoadmapPanel,
-} from "../components/student/RoadmapQuizAssessmentPanels";
-import {
-  SkillAnalysisPanel,
-  SkillDevelopmentPanel,
-} from "../components/student/SkillPanels";
-import { StudentSettingsPanel } from "../components/student/StudentSettingsPanel";
 import { useAuth } from "../context/AuthContext";
 import {
   badgesApi,
@@ -53,6 +32,72 @@ import {
   studentApi,
 } from "../services/api";
 import { applyThemePreference } from "../utils/theme";
+
+const AdvancedChatbotPanel = lazy(() =>
+  import("../components/student/AdvancedChatbotPanel").then((m) => ({
+    default: m.AdvancedChatbotPanel,
+  }))
+);
+const BadgesShowcasePanel = lazy(() =>
+  import("../components/student/BadgesShowcasePanel").then((m) => ({
+    default: m.BadgesShowcasePanel,
+  }))
+);
+const CareerRecommendationsPanel = lazy(() =>
+  import("../components/student/CareerRecommendationsPanel").then((m) => ({
+    default: m.CareerRecommendationsPanel,
+  }))
+);
+const ExamPreparationPanel = lazy(() =>
+  import("../components/student/JobExamPrepPanels").then((m) => ({
+    default: m.ExamPreparationPanel,
+  }))
+);
+const JobPreparationPanel = lazy(() =>
+  import("../components/student/JobExamPrepPanels").then((m) => ({
+    default: m.JobPreparationPanel,
+  }))
+);
+const MultiAgentOrchestratorPanel = lazy(() =>
+  import("../components/student/ProgressOrchestratorPanels").then((m) => ({
+    default: m.MultiAgentOrchestratorPanel,
+  }))
+);
+const ProgressTrackingPanel = lazy(() =>
+  import("../components/student/ProgressOrchestratorPanels").then((m) => ({
+    default: m.ProgressTrackingPanel,
+  }))
+);
+const DailyAssessmentsPanel = lazy(() =>
+  import("../components/student/RoadmapQuizAssessmentPanels").then((m) => ({
+    default: m.DailyAssessmentsPanel,
+  }))
+);
+const DailyQuizzesPanel = lazy(() =>
+  import("../components/student/RoadmapQuizAssessmentPanels").then((m) => ({
+    default: m.DailyQuizzesPanel,
+  }))
+);
+const PersonalizedRoadmapPanel = lazy(() =>
+  import("../components/student/RoadmapQuizAssessmentPanels").then((m) => ({
+    default: m.PersonalizedRoadmapPanel,
+  }))
+);
+const SkillAnalysisPanel = lazy(() =>
+  import("../components/student/SkillPanels").then((m) => ({
+    default: m.SkillAnalysisPanel,
+  }))
+);
+const SkillDevelopmentPanel = lazy(() =>
+  import("../components/student/SkillPanels").then((m) => ({
+    default: m.SkillDevelopmentPanel,
+  }))
+);
+const StudentSettingsPanel = lazy(() =>
+  import("../components/student/StudentSettingsPanel").then((m) => ({
+    default: m.StudentSettingsPanel,
+  }))
+);
 
 const SIDEBAR_ITEMS = [
   { id: "dashboard", label: "Career Overview", icon: LayoutDashboard },
@@ -148,44 +193,15 @@ export function StudentDashboard({ navigate }) {
     window.setTimeout(() => setNotice(""), 3500);
   };
 
+  const loadedGroupsRef = useRef(new Set());
+
   const loadWorkspace = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const [
-        summary,
-        prof,
-        carList,
-        skillList,
-        mineSkills,
-        assessList,
-        attemptList,
-        rmList,
-        progList,
-        resList,
-        chats,
-        m2Jobs,
-        m2Exams,
-        m2Skills,
-        badgeData,
-        recOverview,
-      ] = await Promise.all([
+      const [summary, prof] = await Promise.all([
         studentApi.getDashboardStats(),
         studentApi.getProfile(),
-        studentApi.listCareers(),
-        studentApi.listSkills(),
-        studentApi.listMySkills(),
-        studentApi.listAssessments(),
-        studentApi.listMyAttempts(),
-        studentApi.listMyRoadmaps(),
-        studentApi.listMyProgress(),
-        studentApi.listResources(),
-        studentApi.getChatHistory(),
-        module2Api.listJobs({ include_all: true }).catch(() => []),
-        module2Api.listExams().catch(() => []),
-        module2Api.listSkills().catch(() => []),
-        badgesApi.getMyBadges().catch(() => null),
-        careerRecommendationsApi.getRecommendations().catch(() => null),
       ]);
 
       if (summary) setStats(summary);
@@ -212,28 +228,27 @@ export function StudentDashboard({ navigate }) {
           bio: prof.bio || "",
         });
       }
-      if (recOverview) setCareerOverviewRec(recOverview);
-      setCareers(carList || []);
-      setSkills(m2Skills?.length ? m2Skills : skillList || []);
-      setJobRoles(m2Jobs || []);
-      setExamsCatalog(m2Exams || []);
-      setMySkills(mineSkills || []);
-      setAssessments(assessList || []);
-      setAttempts(attemptList || []);
-      setRoadmaps(rmList || []);
-      setProgressEntries(progList || []);
-      setResources(resList || []);
-      setChatHistory(chats || []);
-      if (badgeData) setBadgeShowcase(badgeData);
-      settingsApi
-        .getSettings()
-        .then((sRes) => {
-          if (sRes?.theme) applyThemePreference(sRes.theme);
-        })
-        .catch(() => {});
+      setLoading(false);
+
+      // Load non-blocking Overview cards and user theme asynchronously after initial paint
+      Promise.all([
+        settingsApi
+          .getSettings()
+          .then((sRes) => {
+            if (sRes?.theme) applyThemePreference(sRes.theme);
+          })
+          .catch(() => {}),
+        badgesApi
+          .getMyBadges()
+          .then((badgeData) => badgeData && setBadgeShowcase(badgeData))
+          .catch(() => null),
+        careerRecommendationsApi
+          .getRecommendations()
+          .then((recOverview) => recOverview && setCareerOverviewRec(recOverview))
+          .catch(() => null),
+      ]);
     } catch (err) {
       setError(err.message || "Unable to load student workspace.");
-    } finally {
       setLoading(false);
     }
   }, [user]);
@@ -241,6 +256,71 @@ export function StudentDashboard({ navigate }) {
   useEffect(() => {
     loadWorkspace();
   }, [loadWorkspace]);
+
+  // Progressive on-demand tab loading with local cache so unused tabs pay zero API overhead
+  useEffect(() => {
+    const groups = loadedGroupsRef.current;
+    if ((activeTab === "jobs" || activeTab === "gaps" || activeTab === "roadmap") && !groups.has("jobs")) {
+      groups.add("jobs");
+      module2Api
+        .listJobs({ include_all: true })
+        .then((m2Jobs) => setJobRoles(m2Jobs || []))
+        .catch(() => groups.delete("jobs"));
+    }
+    if (
+      (activeTab === "gaps" || activeTab === "skill_dev" || activeTab === "roadmap" || activeTab === "skills") &&
+      !groups.has("skills")
+    ) {
+      groups.add("skills");
+      Promise.all([
+        module2Api.listSkills().catch(() => []),
+        studentApi.listSkills().catch(() => []),
+        studentApi.listMySkills().catch(() => []),
+      ])
+        .then(([m2Skills, skillList, mineSkills]) => {
+          setSkills(m2Skills?.length ? m2Skills : skillList || []);
+          setMySkills(mineSkills || []);
+        })
+        .catch(() => groups.delete("skills"));
+    }
+    if (activeTab === "exams" && !groups.has("exams")) {
+      groups.add("exams");
+      module2Api
+        .listExams()
+        .then((m2Exams) => setExamsCatalog(m2Exams || []))
+        .catch(() => groups.delete("exams"));
+    }
+    if (activeTab === "progress" && !groups.has("progress")) {
+      groups.add("progress");
+      Promise.all([
+        studentApi.listMyProgress().catch(() => []),
+        studentApi.listResources().catch(() => []),
+      ])
+        .then(([progList, resList]) => {
+          setProgressEntries(progList || []);
+          setResources(resList || []);
+        })
+        .catch(() => groups.delete("progress"));
+    }
+    if ((activeTab === "goals" || activeTab === "skills") && !groups.has("legacy")) {
+      groups.add("legacy");
+      Promise.all([
+        studentApi.listCareers().catch(() => []),
+        studentApi.listMyRoadmaps().catch(() => []),
+        studentApi.listMyAttempts().catch(() => []),
+        studentApi.listAssessments().catch(() => []),
+        studentApi.getChatHistory().catch(() => []),
+      ])
+        .then(([carList, rmList, attemptList, assessList, chats]) => {
+          setCareers(carList || []);
+          setRoadmaps(rmList || []);
+          setAttempts(attemptList || []);
+          setAssessments(assessList || []);
+          setChatHistory(chats || []);
+        })
+        .catch(() => groups.delete("legacy"));
+    }
+  }, [activeTab]);
 
   const refreshStats = async () => {
     try {
@@ -570,7 +650,13 @@ export function StudentDashboard({ navigate }) {
               Loading your dashboard...
             </div>
           ) : (
-            <>
+            <Suspense
+              fallback={
+                <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+                  Loading workspace panel...
+                </div>
+              }
+            >
               {activeTab === "dashboard" && (
                 <div className="space-y-6">
                   <div className="rounded-2xl bg-gradient-to-r from-navy-900 via-navy-800 to-royal-700 p-6 text-white shadow-soft">
@@ -1478,7 +1564,7 @@ export function StudentDashboard({ navigate }) {
                   onError={setError}
                 />
               )}
-            </>
+            </Suspense>
           )}
         </main>
       </div>

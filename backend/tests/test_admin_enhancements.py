@@ -440,3 +440,124 @@ def test_overview_analytics_ai_system_health_and_admin_change_password(client):
     assert ch_pwd.status_code == 200
     _, logged_user = _login_admin(client, "super@careerpilot.dev", "NewAdminPass456!")
     assert logged_user["id"] == admin_id
+
+
+def test_student_full_profile_skill_standardization_career_skills_results_and_exports(client, monkeypatch):
+    import io
+    import zipfile
+    from app.api.routes import admin_operations
+
+    _create_admin("super@careerpilot.dev", "super_admin")
+    _create_admin("content@careerpilot.dev", "content_manager")
+    super_headers, _ = _login_admin(client, "super@careerpilot.dev")
+    cm_headers, _ = _login_admin(client, "content@careerpilot.dev")
+    _, student_id = _register_and_login_student(client, "fullprof@example.com")
+
+    # 1. Integrated Student Profile access & RBAC guard
+    assert client.get(f"/api/admin/students/{student_id}/full-profile", headers=cm_headers).status_code == 403
+    fp_res = client.get(f"/api/admin/students/{student_id}/full-profile", headers=super_headers)
+    assert fp_res.status_code == 200, fp_res.text
+    fp = fp_res.json()
+    assert fp["student"]["email"] == "fullprof@example.com"
+    assert "recorded_skills" in fp
+    assert "skill_analysis" in fp
+    assert "assessment_history" in fp
+    assert "learning_roadmaps" in fp
+    assert "study_activity" in fp
+    assert "progress" in fp
+
+    # 2. Skill standardization & duplicate overlap detection + central career-skill mapping
+    car_res = client.post(
+        "/api/v1/careers/",
+        json={"title": "Cloud Architect", "industry": "Cloud"},
+        headers=cm_headers,
+    )
+    assert car_res.status_code == 201
+    career_id = car_res.json()["id"]
+
+    # Known alias 'js' collides with seeded 'JavaScript' -> 409
+    dup_alias = client.post(
+        "/api/v1/skills/",
+        json={"name": "js", "category": "Programming"},
+        headers=cm_headers,
+    )
+    assert dup_alias.status_code == 409
+    assert "JavaScript" in dup_alias.json()["detail"]
+
+    sk1 = client.post(
+        "/api/v1/skills/",
+        json={"name": "Terraform   IaC", "category": "Cloud"},
+        headers=cm_headers,
+    )
+    assert sk1.status_code == 201
+    assert sk1.json()["name"] == "Terraform IaC"
+    skill_id = sk1.json()["id"]
+
+    dup_sk = client.post(
+        "/api/v1/skills/",
+        json={"name": "  terraform iac  ", "category": "Cloud"},
+        headers=cm_headers,
+    )
+    assert dup_sk.status_code == 409
+    assert "Terraform IaC" in dup_sk.json()["detail"]
+
+    cs_map = client.post(
+        "/api/admin/career-skills",
+        json={"career_id": career_id, "skill_id": skill_id, "importance": 5, "required_level": 4},
+        headers=cm_headers,
+    )
+    assert cs_map.status_code == 201
+    mapping_id = cs_map.json()["id"]
+    assert len(client.get("/api/admin/career-skills", params={"career_id": career_id}, headers=cm_headers).json()) == 1
+    assert client.delete(f"/api/admin/career-skills/{mapping_id}", headers=cm_headers).status_code == 200
+
+    # 3. Live resource verification probe (fail vs pass)
+    r_created = client.post(
+        "/api/admin/resources",
+        json={"title": "Probe Resource", "url": "https://docs.python.org/3/", "resource_type": "documentation"},
+        headers=cm_headers,
+    ).json()
+    res_id = r_created["id"]
+
+    monkeypatch.setattr(
+        admin_operations,
+        "_probe_http_link",
+        lambda url: {"reachable": False, "http_status": 404, "error": "HTTP 404"},
+    )
+    fail_verify = client.patch(
+        f"/api/admin/resources/{res_id}/verify",
+        json={"status": "verified", "run_link_check": True},
+        headers=cm_headers,
+    )
+    assert fail_verify.status_code == 400
+    assert "broken" in fail_verify.json()["detail"].lower()
+
+    monkeypatch.setattr(
+        admin_operations,
+        "_probe_http_link",
+        lambda url: {"reachable": True, "http_status": 200, "error": None},
+    )
+    ok_check = client.post(f"/api/admin/resources/{res_id}/check-link", headers=cm_headers)
+    assert ok_check.status_code == 200
+    assert ok_check.json()["probe"]["reachable"] is True
+
+    # 4. Assessment Results endpoint & Reports + CSV / XLSX Export
+    results = client.get("/api/admin/assessments/results", headers=super_headers)
+    assert results.status_code == 200
+    assert "coding_summary" in results.json()
+
+    det_report = client.get("/api/admin/reports/detailed", params={"branch": "CSE"}, headers=super_headers)
+    assert det_report.status_code == 200
+    assert det_report.json()["summary"]["students_matched"] == 1
+
+    csv_exp = client.get("/api/admin/reports/export", params={"format": "csv", "branch": "CSE"}, headers=super_headers)
+    assert csv_exp.status_code == 200
+    assert "text/csv" in csv_exp.headers["content-type"]
+    assert "fullprof@example.com" in csv_exp.text
+
+    xlsx_exp = client.get("/api/admin/reports/export", params={"format": "xlsx"}, headers=super_headers)
+    assert xlsx_exp.status_code == 200
+    assert "spreadsheetml.sheet" in xlsx_exp.headers["content-type"]
+    with zipfile.ZipFile(io.BytesIO(xlsx_exp.content), "r") as zf:
+        assert "xl/workbook.xml" in zf.namelist()
+        assert "xl/worksheets/sheet1.xml" in zf.namelist()

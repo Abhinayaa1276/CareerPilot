@@ -75,9 +75,13 @@ export function AdminAiHealthPanel({ onError }) {
         </button>
       </div>
 
-      {/* System Service Health Cards */}
+      {/* A. System Health */}
       {sysHealth && (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="space-y-3">
+          <h3 className="font-display text-sm font-bold uppercase tracking-wide text-slate-600">
+            A. System Health &amp; Infrastructure
+          </h3>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-2">
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-2 text-sm font-bold text-navy-900">
@@ -149,18 +153,23 @@ export function AdminAiHealthPanel({ onError }) {
               ))}
             </div>
           </div>
+          </div>
         </div>
       )}
 
-      {/* AI Execution Metrics */}
+      {/* B. AI Monitoring */}
       {aiHealth && (
-        <div className="space-y-5">
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="space-y-5 pt-2 border-t border-slate-200">
+          <h3 className="font-display text-sm font-bold uppercase tracking-wide text-slate-600">
+            B. AI Agent Monitoring &amp; Telemetry
+          </h3>
+          <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-6">
             {[
               { label: "Total Agent Runs", value: aiHealth.total_executions },
               { label: "LLM Executions", value: aiHealth.llm_executions },
-              { label: "Structured Fallbacks", value: aiHealth.fallback_executions },
+              { label: "Fallback Runs", value: aiHealth.fallback_executions },
               { label: "Fallback Rate", value: `${aiHealth.fallback_rate}%` },
+              { label: "Failed Runs", value: aiHealth.failed_executions ?? 0 },
               { label: "Avg Latency", value: `${aiHealth.avg_latency_ms} ms` },
             ].map((item) => (
               <div key={item.label} className="rounded-2xl border border-slate-200 bg-white p-4">

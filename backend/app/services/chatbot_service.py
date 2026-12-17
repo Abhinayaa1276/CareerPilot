@@ -11,6 +11,8 @@ import uuid
 from langgraph.graph import END, StateGraph
 from sqlalchemy.orm import Session
 
+from app.agents import llm_client as _llm_client
+from app.agents.mcp_tools import run_autonomous_tool_agent
 from app.agents.specialized.daily_assessment_agent import run_daily_assessment_agent
 from app.agents.specialized.daily_quiz_agent import run_daily_quiz_agent
 from app.agents.specialized.exam_prep_agent import resolve_exam, run_exam_preparation_agent, serialize_exam
@@ -70,18 +72,18 @@ def _check_chat_rate_limit(user_id: int) -> None:
 
 def _extract_role_mention(db: Session, text: str) -> str | None:
     lowered = text.lower()
-    for role in db.query(JobRole).all():
-        if role.title.lower() in lowered:
-            return role.title
+    for (title,) in db.query(JobRole.title).all():
+        if title and title.lower() in lowered:
+            return title
     return None
 
 
 def _extract_skill_mention(db: Session, text: str) -> str | None:
     lowered = text.lower()
-    skills = sorted(db.query(Skill).all(), key=lambda s: len(s.name), reverse=True)
-    for sk in skills:
-        if sk.name.lower() in lowered:
-            return sk.name
+    skills = sorted((name for (name,) in db.query(Skill.name).all() if name), key=len, reverse=True)
+    for name in skills:
+        if name.lower() in lowered:
+            return name
     return None
 
 
@@ -236,7 +238,14 @@ def _execute_specialized_agent_for_chat(
         return notes, res
 
     if agent_used == "daily_assessment_agent":
-        res = run_daily_assessment_agent(db, user, student_ctx, topic=skill_match or role_match, question_count=4)
+        res = run_daily_assessment_agent(
+            db,
+            user,
+            student_ctx,
+            topic=skill_match or role_match,
+            job_role=role_match,
+            question_count=4,
+        )
         notes = (
             f"Daily Assessment Agent prepared '{res['title']}' with {len(res['questions'])} questions. "
             "Student can open Daily Assessments in the dashboard to submit answers and receive evaluation."
@@ -317,6 +326,9 @@ def _run_chat_pipeline(
         }
 
     def specialized_agent_node(state: ChatGraphState) -> ChatGraphState:
+        # When live LLM is enabled and autonomous tool loop can run directly, defer to respond node first
+        if _llm_client.is_llm_configured() and state["mode"] in {"auto", "career", "learning", "assessment"}:
+            return {"agent_notes": ""}
         if state["agent_used"] == "general_knowledge_agent":
             return {"agent_notes": ""}
         notes, _ = _execute_specialized_agent_for_chat(
@@ -330,18 +342,64 @@ def _run_chat_pipeline(
         return {"agent_notes": notes}
 
     def llm_response_node(state: ChatGraphState) -> ChatGraphState:
+        agent_notes = state.get("agent_notes") or ""
+        if _llm_client.is_llm_configured() and state["mode"] in {"auto", "career", "learning", "assessment"}:
+            from app.agents.specialized.general_assistant_agent import build_chatbot_system_prompt
+
+            sys_prompt = build_chatbot_system_prompt(
+                student_ctx=state["student_ctx"],
+                mode=state["mode"],
+                agent_context_notes=agent_notes,
+            )
+            auto_ans, tools_trace, _, tool_err = run_autonomous_tool_agent(
+                db,
+                user,
+                system_prompt=sys_prompt,
+                student_ctx=state["student_ctx"],
+                history=state["history"],
+                user_message=state["user_message"],
+            )
+            if auto_ans:
+                return {
+                    "answer": auto_ans,
+                    "execution_mode": "mcp_tool_agent" if tools_trace else "llm",
+                    "error_reason": None,
+                }
+            # If autonomous tool call failed offline/provider error, run deterministic specialized helper for fallback notes
+            if state["agent_used"] != "general_knowledge_agent" and not agent_notes:
+                agent_notes, _ = _execute_specialized_agent_for_chat(
+                    db,
+                    user,
+                    intent=state["intent"],
+                    agent_used=state["agent_used"],
+                    message=state["user_message"],
+                    student_ctx=state["student_ctx"],
+                )
+            if tool_err:
+                answer = _build_offline_contextual_reply(
+                    student_ctx=state["student_ctx"],
+                    agent_used=state["agent_used"],
+                    agent_notes=agent_notes,
+                    error_reason=tool_err,
+                )
+                return {
+                    "answer": answer,
+                    "execution_mode": "offline_fallback",
+                    "error_reason": tool_err,
+                }
+
         answer, exec_mode, _, err_reason = run_general_assistant_agent(
             student_ctx=state["student_ctx"],
             history=state["history"],
             user_message=state["user_message"],
             mode=state["mode"],
-            agent_context_notes=state.get("agent_notes") or "",
+            agent_context_notes=agent_notes,
         )
         if not answer:
             answer = _build_offline_contextual_reply(
                 student_ctx=state["student_ctx"],
                 agent_used=state["agent_used"],
-                agent_notes=state.get("agent_notes") or "",
+                agent_notes=agent_notes,
                 error_reason=err_reason,
             )
             exec_mode = "offline_fallback"

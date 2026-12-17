@@ -39,6 +39,7 @@ def run_skill_analysis_agent(
     *,
     target_role: str | None = None,
     job_role_id: int | None = None,
+    use_llm: bool = True,
 ) -> dict[str, Any]:
     """Compare existing student skills against target job requirements and persist SkillGap rows."""
     role = resolve_job_role(
@@ -124,23 +125,26 @@ def run_skill_analysis_agent(
     db.commit()
     readiness_percent = round((total_achieved / total_required) * 100, 1) if total_required else 0.0
 
-    llm_out, mode, run_id = invoke_structured_llm(
-        system_prompt=(
-            "You are the CareerPilot Skill Analysis Agent. Interpret deterministic skill-gap metrics "
-            "concisely without inventing unrecorded skills."
-        ),
-        user_prompt=(
-            f"Target Role: {role.title}\n"
-            f"Existing Skills: {student_ctx.get('skills', [])}\n"
-            f"Missing Skills: {missing_skills}\n"
-            f"Needs Improvement: {needs_improvement}\n"
-            f"Strong Skills: {strong_skills}\n"
-            f"Deterministic Readiness: {readiness_percent}%\n"
-            "Return ai_summary and optional skill_recommendations map."
-        ),
-        schema_model=_LLMSkillAnalysisSummary,
-        run_name="skill_analysis_agent",
-    )
+    if use_llm:
+        llm_out, mode, run_id = invoke_structured_llm(
+            system_prompt=(
+                "You are the CareerPilot Skill Analysis Agent. Interpret deterministic skill-gap metrics "
+                "concisely without inventing unrecorded skills."
+            ),
+            user_prompt=(
+                f"Target Role: {role.title}\n"
+                f"Existing Skills: {student_ctx.get('skills', [])}\n"
+                f"Missing Skills: {missing_skills}\n"
+                f"Needs Improvement: {needs_improvement}\n"
+                f"Strong Skills: {strong_skills}\n"
+                f"Deterministic Readiness: {readiness_percent}%\n"
+                "Return ai_summary and optional skill_recommendations map."
+            ),
+            schema_model=_LLMSkillAnalysisSummary,
+            run_name="skill_analysis_agent",
+        )
+    else:
+        llm_out, mode, run_id = None, "structured_fallback", None
 
     if llm_out is not None:
         ai_summary = llm_out.ai_summary

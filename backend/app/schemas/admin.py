@@ -30,6 +30,8 @@ class AdminStudentProfileSummary(BaseModel):
     graduation_year: int | None = None
     cgpa: float | None = None
     interests: str | None = None
+    preferred_domain: str | None = None
+    skill_level: str | None = None
     career_goal: str | None = None
     target_job_role: str | None = None
     technical_skills: str | None = None
@@ -63,11 +65,14 @@ class AdminStudentUpdateIn(BaseModel):
     academic_year: str | None = Field(default=None, max_length=40)
     graduation_year: int | None = Field(default=None, ge=2000, le=2100)
     cgpa: float | None = Field(default=None, ge=0.0, le=10.0)
+    preferred_domain: str | None = Field(default=None, max_length=120)
+    skill_level: str | None = Field(default=None, max_length=40)
     career_goal: str | None = Field(default=None, max_length=160)
     target_job_role: str | None = Field(default=None, max_length=160)
     interests: str | None = None
     technical_skills: str | None = None
     non_technical_skills: str | None = None
+    bio: str | None = None
 
 
 class AdminStatusUpdateIn(BaseModel):
@@ -152,8 +157,18 @@ class AdminResourceIn(BaseModel):
 
 
 class AdminResourceVerifyIn(BaseModel):
-    is_verified: bool
+    is_verified: bool | None = None
+    status: Literal["pending", "verified", "unverified", "broken"] | None = None
     reverify: bool = False
+    run_link_check: bool = False
+    verification_error: str | None = Field(default=None, max_length=280)
+
+
+class AdminCareerSkillIn(BaseModel):
+    career_id: int
+    skill_id: int
+    importance: int = Field(default=3, ge=1, le=5)
+    required_level: int = Field(default=3, ge=1, le=5)
 
 
 # --- Branch, Career Mapping, Role Skill, Exam & Quiz Catalog Management ---
@@ -161,6 +176,7 @@ class AdminBranchIn(BaseModel):
     code: str = Field(min_length=2, max_length=40)
     name: str = Field(min_length=2, max_length=140)
     description: str | None = Field(default=None, max_length=1000)
+    subjects: list[str] = Field(default_factory=list)
     is_active: bool = True
 
 
@@ -214,13 +230,79 @@ class AdminExamIn(BaseModel):
 
 class AdminQuizQuestionIn(BaseModel):
     topic: str = Field(min_length=2, max_length=160)
+    subject: str | None = Field(default=None, max_length=120)
+    branch_code: str | None = Field(default=None, max_length=40)
+    category: Literal["branch", "common"] = "branch"
     difficulty: Literal["easy", "medium", "hard"] = "medium"
     question_format: Literal["mcq", "conceptual", "output_prediction"] = "mcq"
     question_text: str = Field(min_length=5, max_length=2000)
     options: list[str] = Field(default_factory=list)
     correct_answer: str = Field(min_length=1, max_length=500)
     explanation: str = Field(min_length=2, max_length=2000)
+    marks: float = Field(default=1.0, ge=0.5, le=100.0)
+    negative_marks: float = Field(default=0.0, ge=0.0, le=10.0)
+    related_roles: list[str] = Field(default_factory=list)
+    programming_required: bool = False
+    verification_status: Literal["verified", "pending_review", "rejected"] = "verified"
     is_active: bool = True
+
+
+class AdminPracticalQuestionIn(BaseModel):
+    branch_code: str = Field(default="COMMON", min_length=2, max_length=40)
+    subject: str = Field(min_length=2, max_length=120)
+    topic: str = Field(min_length=2, max_length=160)
+    difficulty: Literal["beginner", "intermediate", "advanced"] = "intermediate"
+    answer_format: Literal["numerical", "written", "mcq", "short_answer"] = "numerical"
+    programming_required: bool = False
+    question: str = Field(min_length=8, max_length=3000)
+    options: list[str] = Field(default_factory=list)
+    unit: str | None = Field(default=None, max_length=60)
+    expected_numeric: float | None = None
+    tolerance: float | None = Field(default=None, ge=0.0)
+    rubric: dict | None = None
+    min_length: int | None = Field(default=None, ge=10, le=5000)
+    max_length: int | None = Field(default=None, ge=20, le=10000)
+    correct_answer: str = Field(default="", max_length=1000)
+    explanation: str = Field(min_length=2, max_length=3000)
+    related_roles: list[str] = Field(default_factory=list)
+    marks: float = Field(default=5.0, ge=1.0, le=100.0)
+    verification_status: Literal["verified", "pending_review", "rejected"] = "verified"
+    is_active: bool = True
+
+
+class AdminPracticalAssessmentIn(BaseModel):
+    title: str = Field(min_length=3, max_length=160)
+    description: str | None = Field(default=None, max_length=2000)
+    branch_code: str | None = Field(default=None, max_length=40)
+    subject: str | None = Field(default=None, max_length=120)
+    topic: str | None = Field(default=None, max_length=160)
+    target_role: str | None = Field(default=None, max_length=160)
+    difficulty: Literal["beginner", "intermediate", "advanced"] = "intermediate"
+    duration_minutes: int = Field(default=20, ge=5, le=180)
+    question_ids: list[int] = Field(default_factory=list)
+    is_published: bool = True
+
+
+class AdminQuestionVerifyIn(BaseModel):
+    verification_status: Literal["verified", "pending_review", "rejected"]
+    is_active: bool | None = None
+
+
+class AdminAnswerReviewIn(BaseModel):
+    marks_awarded: float = Field(ge=0.0, le=100.0)
+    is_correct: bool
+    feedback: str | None = Field(default=None, max_length=2000)
+
+
+class AdminAIQuestionGenerateIn(BaseModel):
+    kind: Literal["practical", "quiz"] = "practical"
+    branch_code: str = Field(default="CE", max_length=40)
+    subject: str = Field(min_length=2, max_length=120)
+    topic: str = Field(min_length=2, max_length=160)
+    difficulty: str = Field(default="intermediate", max_length=30)
+    answer_format: Literal["numerical", "written", "mcq"] = "numerical"
+    count: int = Field(default=2, ge=1, le=5)
+    programming_required: bool = False
 
 
 class AdminRoleAssignIn(BaseModel):

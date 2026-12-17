@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_student
@@ -103,9 +104,14 @@ def get_student_dashboard_stats(
     db: Session = Depends(get_db),
 ):
     profile = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
-    if profile:
-        sync_profile_skills(db, user, profile=profile)
     db_skills_count = db.query(StudentSkill).filter(StudentSkill.user_id == user.id).count()
+    if (
+        db_skills_count == 0
+        and profile
+        and ((profile.technical_skills or "").strip() or (profile.non_technical_skills or "").strip())
+    ):
+        sync_profile_skills(db, user, profile=profile)
+        db_skills_count = db.query(StudentSkill).filter(StudentSkill.user_id == user.id).count()
 
     # Also count comma-separated technical/non-technical profile skills if no StudentSkill rows exist yet
     if db_skills_count == 0 and profile:
@@ -132,23 +138,29 @@ def get_student_dashboard_stats(
     total_steps = 0
     completed_steps = 0
     if roadmap_ids:
-        total_steps += (
-            db.query(RoadmapStep).filter(RoadmapStep.roadmap_id.in_(roadmap_ids)).count()
+        step_row = (
+            db.query(
+                func.count(RoadmapStep.id),
+                func.coalesce(func.sum(case((RoadmapStep.completed.is_(True), 1), else_=0)), 0),
+            )
+            .filter(RoadmapStep.roadmap_id.in_(roadmap_ids))
+            .first()
         )
-        completed_steps += (
-            db.query(RoadmapStep)
-            .filter(RoadmapStep.roadmap_id.in_(roadmap_ids), RoadmapStep.completed.is_(True))
-            .count()
-        )
+        if step_row:
+            total_steps += int(step_row[0] or 0)
+            completed_steps += int(step_row[1] or 0)
     if m2_roadmap_ids:
-        total_steps += (
-            db.query(RoadmapTask).filter(RoadmapTask.roadmap_id.in_(m2_roadmap_ids)).count()
+        task_row = (
+            db.query(
+                func.count(RoadmapTask.id),
+                func.coalesce(func.sum(case((RoadmapTask.completed.is_(True), 1), else_=0)), 0),
+            )
+            .filter(RoadmapTask.roadmap_id.in_(m2_roadmap_ids))
+            .first()
         )
-        completed_steps += (
-            db.query(RoadmapTask)
-            .filter(RoadmapTask.roadmap_id.in_(m2_roadmap_ids), RoadmapTask.completed.is_(True))
-            .count()
-        )
+        if task_row:
+            total_steps += int(task_row[0] or 0)
+            completed_steps += int(task_row[1] or 0)
 
     completion_percent = round((completed_steps / total_steps) * 100) if total_steps > 0 else 0
 

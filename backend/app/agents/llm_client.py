@@ -14,6 +14,17 @@ from app.core.config import settings
 
 logger = logging.getLogger("careerpilot.llm")
 T = TypeVar("T", bound=BaseModel)
+_CHAT_MODEL_CACHE: dict[tuple[str, str, str, float, int], Any] = {}
+_NON_RETRYABLE_STRUCTURED_EXC = {
+    "APIConnectionError",
+    "APITimeoutError",
+    "AuthenticationError",
+    "PermissionDeniedError",
+    "RateLimitError",
+    "ConnectError",
+    "TimeoutError",
+    "ReadTimeout",
+}
 
 
 def configure_langsmith_env() -> bool:
@@ -35,16 +46,25 @@ def is_llm_configured() -> bool:
 def _build_chat_model(temperature: float = 0.2):
     from langchain_openai import ChatOpenAI
 
+    base_url = (settings.LLM_BASE_URL or "").strip().rstrip("/")
+    api_key = settings.OPENAI_API_KEY or "ollama"
+    cache_key = (settings.LLM_MODEL, base_url, api_key, float(temperature), id(ChatOpenAI))
+    cached = _CHAT_MODEL_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
     kwargs: dict[str, Any] = {
         "model": settings.LLM_MODEL,
-        "api_key": settings.OPENAI_API_KEY or "ollama",
+        "api_key": api_key,
         "temperature": temperature,
-        "timeout": 20,
+        "timeout": 12,
         "max_retries": 0,
     }
-    if settings.LLM_BASE_URL:
-        kwargs["base_url"] = settings.LLM_BASE_URL.strip().rstrip("/")
-    return ChatOpenAI(**kwargs)
+    if base_url:
+        kwargs["base_url"] = base_url
+    client = ChatOpenAI(**kwargs)
+    _CHAT_MODEL_CACHE[cache_key] = client
+    return client
 
 
 def _extract_json_block(raw: str) -> str:
@@ -88,7 +108,9 @@ def invoke_structured_llm(
                 return result, "llm", run_id
             if isinstance(result, dict):
                 return schema_model.model_validate(result), "llm", run_id
-        except Exception:
+        except Exception as inner_exc:
+            if inner_exc.__class__.__name__ in _NON_RETRYABLE_STRUCTURED_EXC:
+                raise
             # Fallback to explicit JSON prompt if provider ignores tool/json schema binding
             json_prompt = (
                 f"{user_prompt}\n\nRespond ONLY with valid JSON matching this schema keys: "

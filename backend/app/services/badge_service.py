@@ -246,9 +246,9 @@ def _compute_badge_progress(db: Session, user: User) -> dict[str, int]:
     goals_count = db.query(CareerGoal).filter(CareerGoal.user_id == user.id).count()
     has_goal = 1 if (goals_count > 0 or (profile and (profile.target_job_role or profile.career_goal))) else 0
 
-    skills = db.query(StudentSkill).filter(StudentSkill.user_id == user.id).all()
+    skills = db.query(StudentSkill.proficiency).filter(StudentSkill.user_id == user.id).all()
     skills_count = len(skills)
-    max_prof_hits = 1 if any(s.proficiency >= 5 for s in skills) else 0
+    max_prof_hits = 1 if any(prof >= 5 for (prof,) in skills) else 0
 
     gaps_count = db.query(SkillGap).filter(SkillGap.user_id == user.id).count()
     completed_modules = (
@@ -257,27 +257,27 @@ def _compute_badge_progress(db: Session, user: User) -> dict[str, int]:
         .count()
     )
 
-    roadmaps = db.query(LearningRoadmap).filter(LearningRoadmap.user_id == user.id).all()
+    roadmaps = db.query(LearningRoadmap.completion_status).filter(LearningRoadmap.user_id == user.id).all()
     roadmap_count = len(roadmaps)
     completed_tasks = (
         db.query(RoadmapTask)
         .filter(RoadmapTask.user_id == user.id, RoadmapTask.completed.is_(True))
         .count()
     )
-    completed_roadmaps = 1 if any(rm.completion_status == "completed" for rm in roadmaps) else 0
+    completed_roadmaps = 1 if any(status == "completed" for (status,) in roadmaps) else 0
 
-    assess_results = db.query(AssessmentResult).filter(AssessmentResult.user_id == user.id).all()
+    assess_results = db.query(AssessmentResult.percentage).filter(AssessmentResult.user_id == user.id).all()
     assess_attempts = (
         db.query(AssessmentAttempt)
         .filter(AssessmentAttempt.user_id == user.id, AssessmentAttempt.status == "submitted")
         .count()
     )
     total_assessments = max(len(assess_results), assess_attempts)
-    high_assess = 1 if any(r.percentage >= 80.0 for r in assess_results) else 0
+    high_assess = 1 if any(pct >= 80.0 for (pct,) in assess_results) else 0
 
-    quiz_attempts = db.query(QuizAttempt).filter(QuizAttempt.user_id == user.id).all()
+    quiz_attempts = db.query(QuizAttempt.percentage).filter(QuizAttempt.user_id == user.id).all()
     total_quizzes = len(quiz_attempts)
-    high_quiz = 1 if any(q.percentage >= 80.0 for q in quiz_attempts) else 0
+    high_quiz = 1 if any(pct >= 80.0 for (pct,) in quiz_attempts) else 0
 
     passed_coding = (
         db.query(CodeSubmission)

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
 import {
   CheckCircle2,
   ClipboardCheck,
@@ -12,8 +12,15 @@ import {
 } from "lucide-react";
 import { module2Api } from "../../services/api";
 import { SearchFilterInput } from "../SearchFilterInput";
-import { CodingAssessmentIDE } from "./CodingAssessmentIDE";
-import { MultiQuestionAssessmentWorkspace } from "./coding/MultiQuestionAssessmentWorkspace";
+
+const CodingAssessmentIDE = lazy(() =>
+  import("./CodingAssessmentIDE").then((m) => ({ default: m.CodingAssessmentIDE }))
+);
+const MultiQuestionAssessmentWorkspace = lazy(() =>
+  import("./coding/MultiQuestionAssessmentWorkspace").then((m) => ({
+    default: m.MultiQuestionAssessmentWorkspace,
+  }))
+);
 
 export function PersonalizedRoadmapPanel({
   jobs,
@@ -363,21 +370,24 @@ export function DailyAssessmentsPanel({
   onNotify,
   onError,
 }) {
+  const [assessmentCtx, setAssessmentCtx] = useState(null);
   const [assessmentView, setAssessmentView] = useState(
     initialCodingQuestionId
       ? "coding"
-      : initialView === "coding"
-      ? "multi_coding"
-      : initialView
-  ); // multi_coding | coding | objective
+      : "objective"
+  ); // objective (Branch Practicals) | multi_coding | coding
   const [codingQuestionId, setCodingQuestionId] = useState(initialCodingQuestionId);
-  const [category, setCategory] = useState("daily");
-  const [topic, setTopic] = useState(defaultRole || "Java");
+  const [category, setCategory] = useState("practical");
+  const [selectedBranch, setSelectedBranch] = useState("");
+  const [selectedSubject, setSelectedSubject] = useState("");
+  const [answerFormat, setAnswerFormat] = useState("");
+  const [topic, setTopic] = useState(defaultRole || "");
   const [difficulty, setDifficulty] = useState("intermediate");
   const [questionCount, setQuestionCount] = useState("4");
   const [historySearch, setHistorySearch] = useState("");
   const [generating, setGenerating] = useState(false);
   const [activePackage, setActivePackage] = useState(null);
+  const [availableAssessments, setAvailableAssessments] = useState([]);
   const [answers, setAnswers] = useState({});
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -386,8 +396,20 @@ export function DailyAssessmentsPanel({
 
   const loadHistory = async () => {
     try {
-      const data = await module2Api.listAssessments();
+      const [data, ctxRes] = await Promise.all([
+        module2Api.listAssessments(),
+        module2Api.getAssessmentContext().catch(() => null),
+      ]);
       setPastResults(data?.results || []);
+      setAvailableAssessments(data?.assessments || []);
+      if (ctxRes?.profile) {
+        setAssessmentCtx(ctxRes);
+        setSelectedBranch((prev) => prev || ctxRes.profile.effective_branch || "");
+        setTopic((prev) => prev || ctxRes.profile.target_job_role || "");
+        if (!initialCodingQuestionId) {
+          setAssessmentView(ctxRes.profile.programming_required && initialView === "coding" ? "multi_coding" : "objective");
+        }
+      }
     } catch {
       // Ignore silent history fetch issue
     }
@@ -412,6 +434,13 @@ export function DailyAssessmentsPanel({
     return () => window.clearInterval(timer);
   }, [activePackage, result]);
 
+  const branchSubjects =
+    (assessmentCtx?.branches || []).find((b) => b.code === selectedBranch)?.practical_subjects ||
+    assessmentCtx?.profile?.practical_subjects ||
+    [];
+
+  const programmingRelevant = Boolean(assessmentCtx?.profile?.programming_required);
+
   const handleGenerate = async (event) => {
     event.preventDefault();
     if (generating) return;
@@ -421,14 +450,17 @@ export function DailyAssessmentsPanel({
     try {
       const pkg = await module2Api.generateAssessment({
         category,
-        topic: topic.trim() || "Java",
+        branch_code: selectedBranch || undefined,
+        subject: selectedSubject || undefined,
+        topic: topic.trim() || undefined,
         difficulty,
+        answer_format: answerFormat || undefined,
         question_count: Number(questionCount || 4),
       });
       setActivePackage(pkg);
       setAnswers({});
       setElapsedSeconds(0);
-      onNotify(`Generated timed ${pkg.category} assessment: ${pkg.title}`);
+      onNotify(`Generated branch-aware ${pkg.category} assessment: ${pkg.title}`);
     } catch (err) {
       onError(err.message || "Failed to generate assessment.");
     } finally {
@@ -459,7 +491,9 @@ export function DailyAssessmentsPanel({
       setResult(evaluated);
       await loadHistory();
       await onStatsRefresh?.();
-      onNotify(`Assessment evaluated: ${evaluated.score}/${evaluated.total_questions} (${evaluated.percentage}%).`);
+      onNotify(
+        `Evaluated: ${evaluated.obtained_marks ?? evaluated.score}/${evaluated.max_marks ?? evaluated.total_questions} marks (${evaluated.percentage}%).`
+      );
     } catch (err) {
       onError(err.message || "Failed to submit assessment.");
     } finally {
@@ -474,38 +508,14 @@ export function DailyAssessmentsPanel({
         <div>
           <h2 className="font-display text-lg font-bold text-navy-900 flex items-center gap-2">
             <ClipboardCheck className="h-5 w-5 text-royal-600" />
-            Daily Assessments &amp; Built-in Coding IDE
+            Practical Assessments &amp; Built-in Coding IDE
           </h2>
           <p className="mt-0.5 text-xs text-slate-500">
-            Practice or take timed coding assessments in C, Python, and Java directly in CareerPilot, or complete objective &amp; aptitude sets.
+            Application-oriented Numerical, Written Technical &amp; Coding assessments personalized to your branch and career goal.
           </p>
         </div>
 
         <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-slate-100 p-1 text-xs gap-1">
-          <button
-            type="button"
-            onClick={() => setAssessmentView("multi_coding")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-semibold transition-all ${
-              assessmentView === "multi_coding"
-                ? "bg-white text-royal-700 shadow-sm"
-                : "text-slate-600 hover:text-navy-900"
-            }`}
-          >
-            <Sparkles className="h-4 w-4" />
-            Coding Assessment
-          </button>
-          <button
-            type="button"
-            onClick={() => setAssessmentView("coding")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-semibold transition-all ${
-              assessmentView === "coding"
-                ? "bg-white text-royal-700 shadow-sm"
-                : "text-slate-600 hover:text-navy-900"
-            }`}
-          >
-            <Code2 className="h-4 w-4" />
-            Practice IDE
-          </button>
           <button
             type="button"
             onClick={() => setAssessmentView("objective")}
@@ -516,60 +526,172 @@ export function DailyAssessmentsPanel({
             }`}
           >
             <ClipboardCheck className="h-4 w-4" />
-            Written &amp; Aptitude Tests
+            Practical Assessments
           </button>
+          {(programmingRelevant || assessmentView === "multi_coding" || assessmentView === "coding") && (
+            <>
+              <button
+                type="button"
+                onClick={() => setAssessmentView("multi_coding")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-semibold transition-all ${
+                  assessmentView === "multi_coding"
+                    ? "bg-white text-royal-700 shadow-sm"
+                    : "text-slate-600 hover:text-navy-900"
+                }`}
+              >
+                <Sparkles className="h-4 w-4" />
+                Coding Assessment
+              </button>
+              <button
+                type="button"
+                onClick={() => setAssessmentView("coding")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-semibold transition-all ${
+                  assessmentView === "coding"
+                    ? "bg-white text-royal-700 shadow-sm"
+                    : "text-slate-600 hover:text-navy-900"
+                }`}
+              >
+                <Code2 className="h-4 w-4" />
+                Practice IDE
+              </button>
+            </>
+          )}
+          {!programmingRelevant && assessmentView === "objective" && (
+            <button
+              type="button"
+              onClick={() => setAssessmentView("multi_coding")}
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 font-medium text-slate-500 hover:text-navy-900"
+              title="Optional cross-branch coding exploration"
+            >
+              <Code2 className="h-3.5 w-3.5" />
+              Explore Coding IDE
+            </button>
+          )}
         </div>
       </div>
 
       {assessmentView === "multi_coding" ? (
-        <MultiQuestionAssessmentWorkspace
-          onStatsRefresh={onStatsRefresh}
-          onNotify={onNotify}
-          onError={onError}
-        />
+        <Suspense
+          fallback={
+            <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+              Loading Coding Assessment IDE...
+            </div>
+          }
+        >
+          <MultiQuestionAssessmentWorkspace
+            onStatsRefresh={onStatsRefresh}
+            onNotify={onNotify}
+            onError={onError}
+          />
+        </Suspense>
       ) : assessmentView === "coding" ? (
-        <CodingAssessmentIDE
-          initialQuestionId={codingQuestionId}
-          onStatsRefresh={onStatsRefresh}
-          onNotify={onNotify}
-          onError={onError}
-        />
+        <Suspense
+          fallback={
+            <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+              Loading Practice IDE...
+            </div>
+          }
+        >
+          <CodingAssessmentIDE
+            initialQuestionId={codingQuestionId}
+            onStatsRefresh={onStatsRefresh}
+            onNotify={onNotify}
+            onError={onError}
+          />
+        </Suspense>
       ) : (
         <>
+          {assessmentCtx?.profile && (
+            <div className={`rounded-2xl border p-4 text-xs flex flex-wrap items-center justify-between gap-3 ${
+              assessmentCtx.profile.profile_incomplete
+                ? "border-amber-200 bg-amber-50/70 text-amber-900"
+                : "border-blue-100 bg-royal-50/60 text-navy-900"
+            }`}>
+              <div className="space-y-1">
+                <p className="font-semibold">
+                  Branch Track: <span className="text-royal-700">{assessmentCtx.profile.branch_name} ({assessmentCtx.profile.effective_branch})</span>
+                  {assessmentCtx.profile.target_job_role && (
+                    <> • Target Role: <span className="text-navy-900">{assessmentCtx.profile.target_job_role}</span></>
+                  )}
+                  {assessmentCtx.profile.cross_branch_career && (
+                    <span className="ml-2 rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-800">
+                      Cross-Branch Goal Track
+                    </span>
+                  )}
+                </p>
+                <p className="text-slate-600">
+                  {assessmentCtx.profile.profile_completion_prompt || assessmentCtx.profile.programming_reason}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(assessmentCtx.profile.recommended_answer_formats || []).map((fmt) => (
+                  <span key={fmt} className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 font-semibold uppercase text-[10px] text-navy-900">
+                    {fmt}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="rounded-2xl border border-slate-200 bg-white p-6">
             <h3 className="font-display text-base font-bold text-navy-900">
-              Daily Assessment Agent (Objective &amp; Short Answer)
+              Generate Branch-Wise Practical Assessment
             </h3>
             <p className="mt-1 text-xs text-slate-500">
-              Generate timed daily, topic, job, or skill assessments with deterministic scoring and weak-topic diagnostics.
+              Evaluates engineering calculations (numerical with configurable tolerance), written technical reasoning, and domain problems.
             </p>
 
-        <form onSubmit={handleGenerate} className="mt-5 grid gap-3 sm:grid-cols-5">
+        <form onSubmit={handleGenerate} className="mt-5 grid gap-3 sm:grid-cols-6">
           <select
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-            className="rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
+            value={selectedBranch}
+            onChange={(e) => {
+              setSelectedBranch(e.target.value);
+              setSelectedSubject("");
+            }}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold"
           >
-            <option value="daily">Daily Assessment</option>
-            <option value="topic">Topic-wise Assessment</option>
-            <option value="job">Job-Specific Assessment</option>
-            <option value="skill">Skill-Based Assessment</option>
+            <option value="">Auto (Profile Track)</option>
+            {(assessmentCtx?.branches || []).map((b) => (
+              <option key={b.code} value={b.code}>{b.code} — {b.name}</option>
+            ))}
+            <option value="COMMON">Foundation / General</option>
           </select>
-          <input
-            type="text"
-            value={topic}
-            onChange={(e) => setTopic(e.target.value)}
-            placeholder="Topic (e.g., Java, Python, SQL)"
-            className="sm:col-span-2 rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
-          />
+          <select
+            value={selectedSubject}
+            onChange={(e) => setSelectedSubject(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs"
+          >
+            <option value="">All Branch Subjects</option>
+            {branchSubjects.map((s) => (
+              <option key={s} value={s}>{s}</option>
+            ))}
+          </select>
+          <select
+            value={answerFormat}
+            onChange={(e) => setAnswerFormat(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs"
+          >
+            <option value="">Mixed Practical Formats</option>
+            <option value="numerical">Numerical Problems</option>
+            <option value="written">Written Technical Answers</option>
+          </select>
           <select
             value={difficulty}
             onChange={(e) => setDifficulty(e.target.value)}
-            className="rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs"
           >
             <option value="beginner">Beginner</option>
             <option value="intermediate">Intermediate</option>
             <option value="advanced">Advanced</option>
+          </select>
+          <select
+            value={questionCount}
+            onChange={(e) => setQuestionCount(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs"
+          >
+            <option value="3">3 Questions</option>
+            <option value="4">4 Questions</option>
+            <option value="5">5 Questions</option>
           </select>
           <button
             type="submit"
@@ -577,7 +699,7 @@ export function DailyAssessmentsPanel({
             className="inline-flex items-center justify-center gap-2 rounded-xl bg-royal-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-royal-700 disabled:opacity-60"
           >
             {generating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-            Start Assessment
+            Start Practical
           </button>
         </form>
       </div>
@@ -589,7 +711,9 @@ export function DailyAssessmentsPanel({
               <h3 className="font-display text-base font-bold text-navy-900">
                 {activePackage.title}
               </h3>
-              <p className="text-xs text-slate-500">{activePackage.description}</p>
+              <p className="text-xs text-slate-500">
+                {activePackage.description} • Total Marks: {activePackage.total_marks || activePackage.questions.length * 5}
+              </p>
             </div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-royal-50 px-3 py-1 text-xs font-semibold text-royal-700">
               <Clock className="h-3.5 w-3.5" />
@@ -598,63 +722,109 @@ export function DailyAssessmentsPanel({
           </div>
 
           <div className="space-y-4">
-            {activePackage.questions.map((q, idx) => (
-              <div key={q.id} className="rounded-xl border border-slate-200 p-4 space-y-2.5">
-                <div className="flex items-center justify-between text-[11px] text-slate-500">
-                  <span>Question {idx + 1}</span>
-                  <span className="uppercase font-semibold text-royal-700">{q.question_type}</span>
-                </div>
-                <p className="text-sm font-semibold text-navy-900">{q.question}</p>
-                {q.options?.length > 0 ? (
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {q.options.map((opt) => (
-                      <label
-                        key={opt}
-                        className={`flex items-center gap-2 rounded-lg border p-2.5 text-xs cursor-pointer ${
-                          answers[q.id] === opt
-                            ? "border-royal-500 bg-royal-50 font-semibold text-navy-900"
-                            : "border-slate-200 hover:bg-slate-50"
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name={`assess-q-${q.id}`}
-                          value={opt}
-                          checked={answers[q.id] === opt}
-                          onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                        />
-                        <span>{opt}</span>
-                      </label>
-                    ))}
+            {activePackage.questions.map((q, idx) => {
+              const fmt = (q.answer_format || q.question_type || "mcq").toLowerCase();
+              const curVal = answers[q.id] || "";
+              return (
+                <div key={q.id} className="rounded-xl border border-slate-200 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span>
+                      Question {idx + 1}
+                      {q.subject ? ` • ${q.subject}` : ""}
+                      {q.topic ? ` (${q.topic})` : ""}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="rounded bg-slate-100 px-2 py-0.5 uppercase font-semibold text-royal-700">
+                        {fmt}
+                      </span>
+                      <span className="font-semibold text-navy-900">{q.marks || 5} marks</span>
+                    </div>
                   </div>
-                ) : (
-                  <input
-                    type="text"
-                    value={answers[q.id] || ""}
-                    onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                    placeholder="Enter short answer..."
-                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
-                  />
-                )}
-              </div>
-            ))}
+                  <p className="text-sm font-semibold text-navy-900">{q.question}</p>
+
+                  {fmt === "numerical" ? (
+                    <div className="flex items-center gap-2 max-w-sm">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={curVal}
+                        onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                        placeholder="Enter numerical answer (integer or decimal)..."
+                        className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
+                      />
+                      {q.unit && (
+                        <span className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-navy-900">
+                          {q.unit}
+                        </span>
+                      )}
+                    </div>
+                  ) : fmt === "written" ? (
+                    <div className="space-y-1">
+                      <textarea
+                        rows={4}
+                        value={curVal}
+                        onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                        placeholder="Write your technical analysis and justification..."
+                        maxLength={q.max_length || 2000}
+                        className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+                      />
+                      <p className="text-[11px] text-slate-500">
+                        Length: {curVal.length} chars
+                        {q.min_length ? ` (min ${q.min_length}` : ""}
+                        {q.max_length ? `, max ${q.max_length})` : q.min_length ? ")" : ""}
+                      </p>
+                    </div>
+                  ) : q.options?.length > 0 ? (
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {q.options.map((opt) => (
+                        <label
+                          key={opt}
+                          className={`flex items-center gap-2 rounded-lg border p-2.5 text-xs cursor-pointer ${
+                            curVal === opt
+                              ? "border-royal-500 bg-royal-50 font-semibold text-navy-900"
+                              : "border-slate-200 hover:bg-slate-50"
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name={`assess-q-${q.id}`}
+                            value={opt}
+                            checked={curVal === opt}
+                            onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                          />
+                          <span>{opt}</span>
+                        </label>
+                      ))}
+                    </div>
+                  ) : (
+                    <input
+                      type="text"
+                      value={curVal}
+                      onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                      placeholder="Enter short answer..."
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
+                    />
+                  )}
+                </div>
+              );
+            })}
           </div>
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="rounded-xl bg-gradient-to-r from-royal-600 to-navy-800 px-6 py-3 text-sm font-semibold text-white hover:shadow-glow disabled:opacity-60"
-            >
-              {submitting ? "Evaluating..." : "Submit Assessment"}
-            </button>
-          </form>
-        )}
+          <button
+            type="submit"
+            disabled={submitting}
+            className="rounded-xl bg-gradient-to-r from-royal-600 to-navy-800 px-6 py-3 text-sm font-semibold text-white hover:shadow-glow disabled:opacity-60"
+          >
+            {submitting ? "Evaluating..." : "Submit Practical Assessment"}
+          </button>
+        </form>
+      )}
 
-      {activePackage?.recommended_coding_questions?.length > 0 && (
+      {programmingRelevant && activePackage?.recommended_coding_questions?.length > 0 && (
         <div className="rounded-2xl border border-blue-100 bg-royal-50/60 p-5 space-y-3">
           <p className="text-xs font-bold uppercase tracking-wide text-royal-700 flex items-center gap-1.5">
             <Code2 className="h-4 w-4" />
-            Recommended Hands-on Coding Challenges (Open in Built-in IDE)
+            Recommended Hands-on Coding Challenges (Career-Matched)
           </p>
           <div className="flex flex-wrap gap-2">
             {activePackage.recommended_coding_questions.map((cq) => (
@@ -679,31 +849,78 @@ export function DailyAssessmentsPanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-display text-lg font-bold text-navy-900">
-                Result: {result.score}/{result.total_questions} ({result.percentage}%)
+                Marks: {result.obtained_marks ?? result.score}/{result.max_marks ?? result.total_questions} ({result.percentage}%)
               </h3>
               <p className="text-sm text-slate-600">{result.feedback_summary}</p>
             </div>
-            {result.weak_topics.length > 0 && (
-              <span className="rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-xs font-semibold text-amber-800">
-                Weak Areas: {result.weak_topics.join(", ")}
-              </span>
-            )}
+            <div className="flex flex-wrap gap-2">
+              {result.needs_review && (
+                <span className="rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-xs font-semibold text-amber-800">
+                  Written Response Queued for Admin Review
+                </span>
+              )}
+              {result.weak_topics.length > 0 && (
+                <span className="rounded-full bg-rose-50 border border-rose-200 px-3 py-1 text-xs font-semibold text-rose-800">
+                  Focus Areas: {result.weak_topics.join(", ")}
+                </span>
+              )}
+            </div>
           </div>
           <div className="space-y-2.5">
             {result.question_breakdown.map((item, idx) => (
               <div
                 key={idx}
                 className={`rounded-xl border p-3.5 text-xs ${
-                  item.is_correct ? "border-emerald-200 bg-emerald-50/50" : "border-rose-200 bg-rose-50/50"
+                  item.evaluation_status === "needs_review"
+                    ? "border-amber-200 bg-amber-50/50"
+                    : item.is_correct
+                    ? "border-emerald-200 bg-emerald-50/50"
+                    : "border-rose-200 bg-rose-50/50"
                 }`}
               >
-                <p className="font-semibold text-navy-900">{item.question}</p>
+                <div className="flex justify-between gap-2 font-semibold text-navy-900">
+                  <span>{item.question}</span>
+                  <span className="shrink-0">{item.marks_awarded}/{item.max_marks} marks</span>
+                </div>
                 <p className="mt-1">
-                  Your Answer: <strong>{item.submitted_answer}</strong> • Correct:{" "}
-                  <strong>{item.correct_answer}</strong>
+                  Your Answer: <strong>{item.submitted_answer}</strong>{" "}
+                  {item.expected_numeric !== null && item.expected_numeric !== undefined ? (
+                    <>• Expected: <strong>{item.expected_numeric} {item.unit || ""} (±{item.tolerance ?? 0.05})</strong></>
+                  ) : (
+                    <>• Key Reference: <strong>{item.correct_answer}</strong></>
+                  )}
                 </p>
+                {item.feedback && <p className="mt-1 font-medium text-royal-700">{item.feedback}</p>}
                 <p className="mt-1 text-slate-600">{item.explanation}</p>
               </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {availableAssessments.length > 0 && !activePackage && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
+          <h3 className="font-display text-sm font-bold text-navy-900">
+            Recent &amp; Published Practical Sets ({availableAssessments.length})
+          </h3>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {availableAssessments.slice(0, 6).map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                onClick={() => {
+                  setActivePackage(a);
+                  setAnswers({});
+                  setResult(null);
+                  setElapsedSeconds(0);
+                }}
+                className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-left text-xs hover:border-royal-400 hover:bg-royal-50/40"
+              >
+                <p className="font-bold text-navy-900 truncate">{a.title}</p>
+                <p className="mt-0.5 text-slate-500">
+                  {a.questions?.length || 0} Qs • {a.duration_minutes}m • {a.difficulty}
+                </p>
+              </button>
             ))}
           </div>
         </div>
@@ -712,7 +929,7 @@ export function DailyAssessmentsPanel({
       <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <h3 className="font-display text-base font-bold text-navy-900">
-            Assessment History ({pastResults.length})
+            Practical Assessment History ({pastResults.length})
           </h3>
           {pastResults.length > 0 && (
             <SearchFilterInput
@@ -730,7 +947,8 @@ export function DailyAssessmentsPanel({
               (r) =>
                 !q ||
                 (r.topic || "").toLowerCase().includes(q) ||
-                (r.category || "").toLowerCase().includes(q)
+                (r.category || "").toLowerCase().includes(q) ||
+                (r.subject || "").toLowerCase().includes(q)
             );
             if (filteredHist.length === 0) {
               return (
@@ -748,10 +966,12 @@ export function DailyAssessmentsPanel({
               >
                 <div>
                   <span className="font-bold text-navy-900">{r.topic}</span>
-                  <span className="ml-2 text-slate-500">({r.category})</span>
+                  <span className="ml-2 text-slate-500">
+                    ({r.branch_code || r.category}{r.subject ? ` • ${r.subject}` : ""})
+                  </span>
                 </div>
                 <span className="font-bold text-royal-600">
-                  {r.score}/{r.total_questions} ({r.percentage}%)
+                  {r.obtained_marks ?? r.score}/{r.max_marks ?? r.total_questions} ({r.percentage}%)
                 </span>
               </div>
             ));
@@ -766,9 +986,14 @@ export function DailyAssessmentsPanel({
 
 export function DailyQuizzesPanel({ onStatsRefresh, onNotify, onError }) {
   const [quiz, setQuiz] = useState(null);
+  const [ctxInfo, setCtxInfo] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [topic, setTopic] = useState("Java Loops");
+  const [quizCategory, setQuizCategory] = useState("branch"); // branch | common
+  const [branchCode, setBranchCode] = useState("");
+  const [subject, setSubject] = useState("");
+  const [topic, setTopic] = useState("");
   const [difficulty, setDifficulty] = useState("medium");
+  const [questionCount, setQuestionCount] = useState("8");
   const [answers, setAnswers] = useState({});
   const [submitting, setSubmitting] = useState(false);
   const [attemptResult, setAttemptResult] = useState(null);
@@ -777,8 +1002,17 @@ export function DailyQuizzesPanel({ onStatsRefresh, onNotify, onError }) {
     setLoading(true);
     onError("");
     try {
-      const data = await module2Api.getDailyQuiz();
+      const [data, ctxRes] = await Promise.all([
+        module2Api.getDailyQuiz(),
+        module2Api.getAssessmentContext().catch(() => null),
+      ]);
       setQuiz(data);
+      if (ctxRes?.profile) {
+        setCtxInfo(ctxRes);
+        const effBranch = ctxRes.profile.effective_branch || "COMMON";
+        setBranchCode(effBranch === "COMMON" ? "CSE" : effBranch);
+        setQuizCategory(effBranch === "COMMON" ? "common" : "branch");
+      }
     } catch (err) {
       onError(err.message || "Unable to load daily quiz.");
     } finally {
@@ -790,6 +1024,13 @@ export function DailyQuizzesPanel({ onStatsRefresh, onNotify, onError }) {
     loadDailyQuiz();
   }, []);
 
+  const subjectOptions =
+    quizCategory === "common"
+      ? ctxInfo?.profile?.common_quiz_subjects || []
+      : (ctxInfo?.branches || []).find((b) => b.code === branchCode)?.quiz_subjects ||
+        ctxInfo?.profile?.quiz_subjects ||
+        [];
+
   const handleGenerateTopicQuiz = async (event) => {
     event.preventDefault();
     if (loading) return;
@@ -799,12 +1040,16 @@ export function DailyQuizzesPanel({ onStatsRefresh, onNotify, onError }) {
     setAnswers({});
     try {
       const data = await module2Api.generateQuiz({
-        topic: topic.trim() || "Java Loops",
+        category: quizCategory,
+        branch_code: quizCategory === "common" ? "COMMON" : branchCode || undefined,
+        subject: subject || undefined,
+        topic: topic.trim() || subject || undefined,
         difficulty,
         quiz_type: "topic",
+        question_count: Number(questionCount || 8),
       });
       setQuiz(data);
-      onNotify(`Generated non-repeating quiz on ${data.topic} (${data.difficulty}).`);
+      onNotify(`Generated non-repeating ${data.category} quiz on ${data.topic} (${data.difficulty}).`);
     } catch (err) {
       onError(err.message || "Unable to generate quiz.");
     } finally {
@@ -839,44 +1084,103 @@ export function DailyQuizzesPanel({ onStatsRefresh, onNotify, onError }) {
 
   return (
     <div className="space-y-6">
-      <div className="rounded-2xl border border-slate-200 bg-white p-6">
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-lg font-bold text-navy-900 flex items-center gap-2">
               <HelpCircle className="h-5 w-5 text-royal-600" />
-              Daily Quiz Agent
+              Daily Quizzes (MCQ Knowledge Check)
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Randomized daily &amp; topic quizzes (MCQs, Conceptual &amp; Output Prediction) with instant answer explanations.
+              Branch-specific engineering concept quizzes &amp; common placement aptitude/verbal MCQs with instant explanations.
             </p>
           </div>
-          <form onSubmit={handleGenerateTopicQuiz} className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={topic}
-              onChange={(e) => setTopic(e.target.value)}
-              placeholder="Topic (e.g., Java Loops, Python, SQL)"
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
-            />
-            <select
-              value={difficulty}
-              onChange={(e) => setDifficulty(e.target.value)}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
-            >
-              <option value="easy">Easy</option>
-              <option value="medium">Medium</option>
-              <option value="hard">Hard</option>
-            </select>
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1 text-xs">
             <button
-              type="submit"
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-royal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-royal-700 disabled:opacity-60"
+              type="button"
+              onClick={() => {
+                setQuizCategory("branch");
+                setSubject("");
+              }}
+              className={`rounded-lg px-3 py-1.5 font-semibold ${
+                quizCategory === "branch" ? "bg-white text-royal-700 shadow-sm" : "text-slate-600"
+              }`}
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-              New Quiz
+              Branch-Specific
             </button>
-          </form>
+            <button
+              type="button"
+              onClick={() => {
+                setQuizCategory("common");
+                setSubject("");
+              }}
+              className={`rounded-lg px-3 py-1.5 font-semibold ${
+                quizCategory === "common" ? "bg-white text-royal-700 shadow-sm" : "text-slate-600"
+              }`}
+            >
+              Common Career &amp; Aptitude
+            </button>
+          </div>
         </div>
+
+        <form onSubmit={handleGenerateTopicQuiz} className="grid gap-2.5 sm:grid-cols-6 items-center">
+          {quizCategory === "branch" && (
+            <select
+              value={branchCode}
+              onChange={(e) => {
+                setBranchCode(e.target.value);
+                setSubject("");
+              }}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+            >
+              {(ctxInfo?.branches || []).map((b) => (
+                <option key={b.code} value={b.code}>{b.code} — {b.name}</option>
+              ))}
+            </select>
+          )}
+          <select
+            value={subject}
+            onChange={(e) => setSubject(e.target.value)}
+            className={`${quizCategory === "common" ? "sm:col-span-2" : ""} rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs`}
+          >
+            <option value="">All {quizCategory === "common" ? "Common" : branchCode || "Branch"} Subjects</option>
+            {subjectOptions.map((s) => (
+              <option key={s} value={s}>{s}</option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={topic}
+            onChange={(e) => setTopic(e.target.value)}
+            placeholder="Custom Topic (optional)"
+            className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+          />
+          <select
+            value={difficulty}
+            onChange={(e) => setDifficulty(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+          >
+            <option value="easy">Easy</option>
+            <option value="medium">Medium</option>
+            <option value="hard">Hard</option>
+          </select>
+          <select
+            value={questionCount}
+            onChange={(e) => setQuestionCount(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+          >
+            <option value="5">5 MCQs</option>
+            <option value="8">8 MCQs</option>
+          </select>
+          <button
+            type="submit"
+            disabled={loading}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-royal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-royal-700 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            New Quiz
+          </button>
+        </form>
       </div>
 
       {loading ? (
@@ -890,11 +1194,12 @@ export function DailyQuizzesPanel({ onStatsRefresh, onNotify, onError }) {
               onSubmit={handleSubmitQuiz}
               className="lg:col-span-2 rounded-2xl border border-slate-200 bg-white p-6 space-y-4"
             >
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div>
                   <h3 className="font-display text-base font-bold text-navy-900">{quiz.title}</h3>
                   <p className="text-xs text-slate-500">
-                    {quiz.questions.length} questions • Difficulty: {quiz.difficulty}
+                    {quiz.questions.length} MCQs • Category: {quiz.category || "branch"}
+                    {quiz.branch_code ? ` (${quiz.branch_code})` : ""} • Difficulty: {quiz.difficulty}
                   </p>
                 </div>
               </div>
@@ -902,7 +1207,7 @@ export function DailyQuizzesPanel({ onStatsRefresh, onNotify, onError }) {
               {quiz.questions.map((q, idx) => (
                 <div key={q.id} className="rounded-xl border border-slate-200 p-4 space-y-2">
                   <div className="flex items-center justify-between text-[11px] text-slate-500">
-                    <span>Q{idx + 1} • {q.topic}</span>
+                    <span>Q{idx + 1} • {q.subject || q.topic}</span>
                     <span className="rounded-full bg-purple-50 px-2 py-0.5 font-semibold text-purple-700 uppercase">
                       {q.question_format.replace("_", " ")}
                     </span>
@@ -948,6 +1253,9 @@ export function DailyQuizzesPanel({ onStatsRefresh, onNotify, onError }) {
                     <CheckCircle2 className="h-5 w-5" />
                     Score: {attemptResult.score}/{attemptResult.total_questions} ({attemptResult.percentage}%)
                   </div>
+                  <p className="text-xs text-slate-600">
+                    Correct: {attemptResult.correct_count ?? attemptResult.score} • Incorrect: {attemptResult.incorrect_count ?? 0}
+                  </p>
                   <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
                     {attemptResult.feedback.map((fb, idx) => (
                       <div
@@ -978,7 +1286,10 @@ export function DailyQuizzesPanel({ onStatsRefresh, onNotify, onError }) {
                         key={a.id}
                         className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs"
                       >
-                        <span>Quiz #{a.quiz_id}</span>
+                        <span>
+                          {a.subject || `Quiz #${a.quiz_id}`}
+                          {a.category ? ` (${a.category})` : ""}
+                        </span>
                         <span className="font-bold text-royal-600">
                           {a.score}/{a.total_questions} ({a.percentage}%)
                         </span>

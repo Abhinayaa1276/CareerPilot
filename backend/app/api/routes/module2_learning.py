@@ -5,7 +5,7 @@ import json
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_user
 from app.agents.specialized.daily_assessment_agent import (
@@ -27,8 +27,8 @@ from app.agents.specialized.roadmap_agent import (
 from app.agents.student_context import load_student_context, safe_json_loads
 from app.core.database import get_db
 from app.models.assessment import Assessment, AssessmentQuestion
-from app.models.module2 import AgentExecutionLog, AssessmentResult, LearningRoadmap
-from app.models.user import User
+from app.models.module2 import AgentExecutionLog, AssessmentResult, LearningRoadmap, RoadmapPhase
+from app.models.user import StudentProfile, User
 from app.schemas.module2 import (
     AssessmentGenerateRequest,
     AssessmentPackageOut,
@@ -100,15 +100,39 @@ def list_learning_roadmaps(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    from app.services.profile_sync_service import sync_profile_skills_and_roadmap
-
-    sync_profile_skills_and_roadmap(db, user, auto_create_roadmap=True)
     rows = (
         db.query(LearningRoadmap)
+        .options(selectinload(LearningRoadmap.phases).selectinload(RoadmapPhase.tasks))
         .filter(LearningRoadmap.user_id == user.id)
         .order_by(LearningRoadmap.id.desc())
         .all()
     )
+    if user.role == "student":
+        profile = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
+        raw_target = ((profile.target_job_role or "").strip() or (profile.career_goal or "").strip()) if profile else ""
+        if raw_target:
+            low_target = raw_target.lower()
+            has_matching_job_rm = any(
+                rm.roadmap_type == "job_preparation"
+                and rm.target_job_or_skill
+                and (
+                    rm.target_job_or_skill.strip().lower() == low_target
+                    or low_target in rm.target_job_or_skill.strip().lower()
+                    or rm.target_job_or_skill.strip().lower() in low_target
+                )
+                for rm in rows
+            )
+            if not has_matching_job_rm:
+                from app.services.profile_sync_service import sync_profile_skills_and_roadmap
+
+                sync_profile_skills_and_roadmap(db, user, profile=profile, auto_create_roadmap=True)
+                rows = (
+                    db.query(LearningRoadmap)
+                    .options(selectinload(LearningRoadmap.phases).selectinload(RoadmapPhase.tasks))
+                    .filter(LearningRoadmap.user_id == user.id)
+                    .order_by(LearningRoadmap.id.desc())
+                    .all()
+                )
     return [serialize_learning_roadmap(rm) for rm in rows]
 
 
@@ -148,6 +172,38 @@ def update_roadmap_task(
 
 
 # --- Daily Assessments (Agent 6) ---
+@router.get("/assessments/context", tags=["Module 2 Assessments"])
+def get_student_assessment_context(
+    branch_code: str | None = None,
+    subject: str | None = None,
+    topic: str | None = None,
+    job_role: str | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from app.services.branch_assessment_catalog import (
+        get_branch_catalog_with_subjects,
+        resolve_assessment_profile,
+    )
+    from app.services.branch_question_bank_seed import ensure_branch_question_banks_seeded
+
+    ensure_branch_question_banks_seeded(db)
+    ctx = load_student_context(db, user)
+    profile_info = resolve_assessment_profile(
+        db,
+        ctx,
+        override_branch=branch_code,
+        override_subject=subject,
+        override_topic=topic,
+        job_role_override=job_role,
+    )
+    branches = get_branch_catalog_with_subjects(db)
+    return {
+        "profile": profile_info,
+        "branches": branches,
+    }
+
+
 @router.post("/assessments/generate", response_model=AssessmentPackageOut, status_code=201, tags=["Module 2 Assessments"])
 def generate_assessment(
     data: AssessmentGenerateRequest,
@@ -161,11 +217,15 @@ def generate_assessment(
         user,
         ctx,
         category=data.category,
+        branch_code=data.branch_code,
+        subject=data.subject,
         topic=data.topic,
         job_role=data.job_role,
         difficulty=data.difficulty,
+        answer_format=data.answer_format,
         question_count=data.question_count,
         duration_minutes=data.duration_minutes,
+        use_llm=data.use_llm,
     )
     _record_log(
         db,
@@ -184,12 +244,18 @@ def list_module2_assessments(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    assessments = db.query(Assessment).order_by(Assessment.id.desc()).limit(10).all()
+    assessments = (
+        db.query(Assessment)
+        .filter(Assessment.assessment_mode != "question_bank", Assessment.is_published.is_(True))
+        .order_by(Assessment.id.desc())
+        .limit(12)
+        .all()
+    )
     results = (
         db.query(AssessmentResult)
         .filter(AssessmentResult.user_id == user.id)
         .order_by(AssessmentResult.id.desc())
-        .limit(15)
+        .limit(20)
         .all()
     )
     items = []
@@ -199,9 +265,9 @@ def list_module2_assessments(
             serialize_assessment_package(
                 a,
                 qs,
-                category="daily",
-                topic=a.title.split("—")[0].strip(),
-                duration_minutes=15,
+                category=getattr(a, "assessment_mode", "practical") or "practical",
+                topic=getattr(a, "topic", None) or a.title.split("—")[0].strip(),
+                duration_minutes=getattr(a, "duration_minutes", 20) or 20,
             )
         )
     return {
@@ -212,6 +278,13 @@ def list_module2_assessments(
                 "assessment_id": r.assessment_id,
                 "attempt_id": r.attempt_id,
                 "category": r.assessment_category,
+                "branch_code": getattr(r, "branch_code", None),
+                "subject": getattr(r, "subject", None),
+                "difficulty": getattr(r, "difficulty", None),
+                "answer_format": getattr(r, "answer_format", None),
+                "obtained_marks": getattr(r, "obtained_marks", r.score),
+                "max_marks": getattr(r, "max_marks", r.total_questions),
+                "needs_review": bool(getattr(r, "needs_review", False)),
                 "topic": r.topic,
                 "score": r.score,
                 "total_questions": r.total_questions,
@@ -258,8 +331,14 @@ def generate_quiz(
         user,
         ctx,
         topic=data.topic,
+        subject=data.subject,
+        branch_code=data.branch_code,
+        category=data.category,
         difficulty=data.difficulty,
         quiz_type=data.quiz_type,
+        question_count=data.question_count,
+        negative_marking=data.negative_marking,
+        use_llm=data.use_llm,
     )
     _record_log(
         db,

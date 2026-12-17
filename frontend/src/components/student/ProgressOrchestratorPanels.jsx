@@ -92,6 +92,87 @@ export function ProgressTrackingPanel({ onError }) {
         </div>
       </div>
 
+      {/* Separated Practical Assessment vs Daily Quiz Performance */}
+      {(s.practical_analytics || s.quiz_analytics) && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-3">
+            <h3 className="font-display text-sm font-bold text-navy-900">
+              Practical Assessment Breakdown
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              <div className="rounded-xl bg-slate-50 p-3">
+                <p className="text-slate-500">Coding Avg / Pass</p>
+                <p className="mt-1 font-bold text-navy-900">
+                  {s.practical_analytics?.coding_score_avg ?? 0}% ({s.practical_analytics?.coding_pass_rate ?? 0}%)
+                </p>
+              </div>
+              <div className="rounded-xl bg-blue-50/70 p-3">
+                <p className="text-slate-600">Numerical Avg</p>
+                <p className="mt-1 font-bold text-royal-700">
+                  {s.practical_analytics?.numerical_score_avg ?? 0}% ({s.practical_analytics?.numerical_count ?? 0})
+                </p>
+              </div>
+              <div className="rounded-xl bg-indigo-50/70 p-3">
+                <p className="text-slate-600">Written Avg</p>
+                <p className="mt-1 font-bold text-indigo-700">
+                  {s.practical_analytics?.written_score_avg ?? 0}% ({s.practical_analytics?.written_count ?? 0})
+                </p>
+              </div>
+              <div className="rounded-xl bg-emerald-50/70 p-3">
+                <p className="text-slate-600">Completion Rate</p>
+                <p className="mt-1 font-bold text-emerald-700">
+                  {s.practical_analytics?.completion_rate ?? 0}%
+                </p>
+              </div>
+            </div>
+            {(s.practical_analytics?.by_subject || []).length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {s.practical_analytics.by_subject.map((item) => (
+                  <span key={item.label} className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-navy-900">
+                    {item.label}: {item.avg_score}%
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-3">
+            <h3 className="font-display text-sm font-bold text-navy-900">
+              Daily Quiz MCQ Breakdown
+            </h3>
+            <div className="grid grid-cols-3 gap-2.5 text-xs">
+              <div className="rounded-xl bg-purple-50/70 p-3">
+                <p className="text-slate-600">MCQ Accuracy</p>
+                <p className="mt-1 font-bold text-purple-700">
+                  {s.quiz_analytics?.accuracy_percent ?? 0}%
+                </p>
+              </div>
+              <div className="rounded-xl bg-emerald-50/70 p-3">
+                <p className="text-slate-600">Correct Answers</p>
+                <p className="mt-1 font-bold text-emerald-700">
+                  {s.quiz_analytics?.correct_answers ?? 0}
+                </p>
+              </div>
+              <div className="rounded-xl bg-rose-50/70 p-3">
+                <p className="text-slate-600">Incorrect Answers</p>
+                <p className="mt-1 font-bold text-rose-700">
+                  {s.quiz_analytics?.incorrect_answers ?? 0}
+                </p>
+              </div>
+            </div>
+            {(s.quiz_analytics?.by_subject || []).length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {s.quiz_analytics.by_subject.map((item) => (
+                  <span key={item.label} className="rounded-full bg-purple-50 px-2.5 py-0.5 text-[11px] font-medium text-purple-800">
+                    {item.label}: {item.avg_score}%
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
           <h3 className="font-display text-base font-bold text-navy-900 flex items-center gap-2">

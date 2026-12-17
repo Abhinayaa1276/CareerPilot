@@ -1,4 +1,4 @@
-"""Agent 7: Daily Quiz Agent generating randomized non-repeating daily & topic-wise quizzes."""
+"""Agent 7: Branch-Aware Daily Quiz Agent (Branch-Specific & Common MCQ Knowledge Quizzes)."""
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
@@ -13,82 +13,142 @@ from app.agents.llm_client import invoke_structured_llm
 from app.agents.student_context import safe_json_loads
 from app.models.module2 import Quiz, QuizAttempt, QuizQuestion
 from app.models.user import User
+from app.services.branch_assessment_catalog import (
+    COMMON_QUIZ_SUBJECTS,
+    resolve_assessment_profile,
+    validate_generated_question_item,
+)
+from app.services.branch_question_bank_seed import ensure_branch_question_banks_seeded
 
 
 class _LLMQuizItem(BaseModel):
     question_format: str = "mcq"
+    subject: str = ""
+    topic: str = ""
     question_text: str
-    options: list[str] = Field(default_factory=list)
+    options: list[str] = Field(min_length=4, max_length=4)
     correct_answer: str
     explanation: str
 
 
 class _LLMQuizPayload(BaseModel):
     title: str
-    questions: list[_LLMQuizItem] = Field(min_length=5, max_length=8)
+    questions: list[_LLMQuizItem] = Field(min_length=4, max_length=8)
 
 
-_QUIZ_BANK: list[dict[str, Any]] = [
-    # Java & OOP & Loops (5+ MCQs, 2+ Conceptual, 1+ Output Prediction)
-    {"topic": "Java Loops", "format": "mcq", "difficulty": "easy", "question_text": "Which Java loop guarantees its body executes at least once before checking the condition?", "options": ["for", "while", "do-while", "enhanced for"], "correct_answer": "do-while", "explanation": "A do-while loop evaluates the condition after running the loop body."},
-    {"topic": "Java Loops", "format": "mcq", "difficulty": "easy", "question_text": "Which keyword immediately skips the remaining statements in the current iteration and moves to the next iteration?", "options": ["break", "continue", "return", "skip"], "correct_answer": "continue", "explanation": "continue jumps to the loop update/condition check for the next iteration."},
-    {"topic": "Java Loops", "format": "mcq", "difficulty": "medium", "question_text": "In a Java enhanced for-each loop `for (int x : arr)`, what does `x` hold on each step?", "options": ["Array index", "Element value copy", "Memory address", "Array length"], "correct_answer": "Element value copy", "explanation": "For primitive arrays, the loop variable holds a copy of each element's value."},
-    {"topic": "Java Loops", "format": "mcq", "difficulty": "medium", "question_text": "What terminates only the innermost loop in nested loops when used without a label?", "options": ["System.exit(0)", "break", "continue", "yield"], "correct_answer": "break", "explanation": "An unlabeled break exits only its enclosing loop or switch."},
-    {"topic": "Java Loops", "format": "mcq", "difficulty": "hard", "question_text": "What is the time complexity of two nested loops where outer runs N times and inner runs i times (1..N)?", "options": ["O(N)", "O(N log N)", "O(N^2)", "O(log N)"], "correct_answer": "O(N^2)", "explanation": "1 + 2 + ... + N = N(N+1)/2 = O(N^2)."},
-    {"topic": "Java Loops", "format": "conceptual", "difficulty": "medium", "question_text": "Conceptual: When should you prefer a standard index-based `for` loop over an enhanced `for-each` loop in Java?", "options": ["When you need to modify elements by index or know the element index", "When iterating without indices", "When looping indefinitely", "Never"], "correct_answer": "When you need to modify elements by index or know the element index", "explanation": "Enhanced for-each hides the index and cannot reassign array slots directly."},
-    {"topic": "Java Loops", "format": "conceptual", "difficulty": "medium", "question_text": "Conceptual: Why does calling `list.remove(...)` inside an enhanced for-each loop over an ArrayList throw ConcurrentModificationException?", "options": ["ArrayList uses fail-fast iterators tracking modCount", "for-each converts lists to arrays", "remove() returns void", "Java forbids deleting strings"], "correct_answer": "ArrayList uses fail-fast iterators tracking modCount", "explanation": "Mutating structure directly invalidates the Iterator's expected modCount; use Iterator.remove() or removeIf()."},
-    {"topic": "Java Loops", "format": "output_prediction", "difficulty": "medium", "question_text": "Output Prediction: What prints for `int s=0; for(int i=1;i<=4;i++){ if(i==3) continue; s+=i; } System.out.println(s);`?", "options": ["7", "10", "6", "4"], "correct_answer": "7", "explanation": "i=1 (+1), i=2 (+2), i=3 skipped, i=4 (+4) => 1+2+4 = 7."},
-    # Python & FastAPI & SQL & DSA
-    {"topic": "Python", "format": "mcq", "difficulty": "easy", "question_text": "Which method adds a single item to the end of a Python list in-place?", "options": ["add()", "append()", "extend()", "push()"], "correct_answer": "append()", "explanation": "append(x) appends a single item to the list."},
-    {"topic": "Python", "format": "mcq", "difficulty": "medium", "question_text": "What does `[x*2 for x in range(4) if x % 2 == 1]` evaluate to?", "options": ["[0, 2, 4, 6]", "[2, 6]", "[1, 3]", "[0, 4]"], "correct_answer": "[2, 6]", "explanation": "Odd numbers in range(4) are 1 and 3; multiplied by 2 gives [2, 6]."},
-    {"topic": "Python", "format": "mcq", "difficulty": "medium", "question_text": "Which HTTP status code best represents a newly created resource in FastAPI?", "options": ["200", "201", "204", "409"], "correct_answer": "201", "explanation": "201 Created signals successful resource creation."},
-    {"topic": "SQL", "format": "mcq", "difficulty": "easy", "question_text": "Which SQL constraint enforces uniqueness and non-null values for every row in a column?", "options": ["FOREIGN KEY", "PRIMARY KEY", "CHECK", "DEFAULT"], "correct_answer": "PRIMARY KEY", "explanation": "A PRIMARY KEY uniquely identifies every row and forbids NULL."},
-    {"topic": "SQL", "format": "mcq", "difficulty": "hard", "question_text": "Which index type speeds up equality and range lookups on ordered columns in B-tree relational engines?", "options": ["Full-text scan", "B-Tree index", "Cartesian index", "View trigger"], "correct_answer": "B-Tree index", "explanation": "Relational databases such as PostgreSQL and SQLite use B-Tree indexes by default for equality and range scans."},
-    {"topic": "Python", "format": "conceptual", "difficulty": "medium", "question_text": "Conceptual: Why is mutable default argument `def f(items=[]):` dangerous in Python?", "options": ["The default list is created once at function definition and shared across calls", "Lists cannot be defaults", "Python raises SyntaxError", "It slows down imports"], "correct_answer": "The default list is created once at function definition and shared across calls", "explanation": "Use `items=None` and initialize inside the function body."},
-    {"topic": "SQL", "format": "conceptual", "difficulty": "medium", "question_text": "Conceptual: Why should backend queries always use parameterized bindings instead of string formatting SQL?", "options": ["Prevent SQL injection and allow query plan reuse", "Make queries longer", "Bypass database transactions", "Disable indexes"], "correct_answer": "Prevent SQL injection and allow query plan reuse", "explanation": "Bound parameters keep user data separate from SQL syntax."},
-    {"topic": "Python", "format": "output_prediction", "difficulty": "medium", "question_text": "Output Prediction: What does `print(len({'a': 1, 'b': 2, 'a': 3}))` output?", "options": ["2", "3", "1", "Error"], "correct_answer": "2", "explanation": "Dictionary keys are unique; assigning 'a': 3 overwrites 'a': 1, leaving 2 keys."},
-]
+def _is_common_topic_or_subject(subject: str | None, topic: str | None) -> bool:
+    combined = f"{subject or ''} {topic or ''}".strip().lower()
+    if not combined:
+        return False
+    return any(cs.lower() in combined or combined in cs.lower() for cs in COMMON_QUIZ_SUBJECTS)
 
 
 def _pick_quiz_questions(
     db: Session,
-    user_id: int,
-    topic: str,
+    user: User,
+    *,
+    category: str,
+    branch_code: str,
+    subject: str | None,
+    topic: str | None,
     difficulty: str,
+    count: int = 8,
 ) -> list[dict[str, Any]]:
+    """Select verified MCQs avoiding recent repetition, respecting branch vs common quiz isolation."""
+    ensure_branch_question_banks_seeded(db)
+
     recent_texts = {
-        row[0]
+        row[0].strip().lower()
         for row in (
             db.query(QuizQuestion.question_text)
             .join(Quiz, Quiz.id == QuizQuestion.quiz_id)
-            .filter(Quiz.user_id == user_id)
+            .filter(Quiz.user_id == user.id, Quiz.quiz_type != "question_bank")
             .order_by(QuizQuestion.id.desc())
-            .limit(24)
+            .limit(36)
             .all()
         )
+        if row[0]
     }
 
-    topic_l = topic.lower()
-    fresh_pool = [q for q in _QUIZ_BANK if q["question_text"] not in recent_texts]
-    pool = fresh_pool if len(fresh_pool) >= 8 else list(_QUIZ_BANK)
+    candidates = (
+        db.query(QuizQuestion)
+        .filter(
+            QuizQuestion.is_bank_item.is_(True),
+            QuizQuestion.is_active.is_(True),
+            QuizQuestion.verification_status == "verified",
+        )
+        .all()
+    )
 
-    def score_item(item: dict[str, Any]) -> tuple[int, int, float]:
-        topic_hit = 1 if (topic_l in item["topic"].lower() or item["topic"].lower() in topic_l) else 0
-        diff_hit = 1 if item["difficulty"] == difficulty else 0
-        return (topic_hit, diff_hit, random.random())
+    cat_l = category.lower()
+    branch_u = branch_code.upper()
+    subj_l = (subject or "").strip().lower()
+    topic_l = (topic or "").strip().lower()
+    diff_l = (difficulty or "medium").strip().lower()
 
-    ranked = sorted(pool, key=score_item, reverse=True)
-    mcqs = [q for q in ranked if q["format"] == "mcq"][:5]
-    conceptual = [q for q in ranked if q["format"] == "conceptual"][:2]
-    output_q = [q for q in ranked if q["format"] == "output_prediction"][:1]
+    if cat_l == "common" or branch_u == "COMMON":
+        cat_pool = [q for q in candidates if (q.category or "branch") == "common" or (q.branch_code or "").upper() == "COMMON"]
+    else:
+        branch_pool = [q for q in candidates if (q.category or "branch") == "branch" and (q.branch_code or "").upper() == branch_u]
+        if branch_u == "IT" and len(branch_pool) < count:
+            # IT shares core CS fundamentals alongside IT-specific subjects
+            branch_pool = branch_pool + [
+                q for q in candidates if (q.category or "branch") == "branch" and (q.branch_code or "").upper() == "CSE"
+            ]
+        elif branch_u == "AIML" and len(branch_pool) < count:
+            branch_pool = branch_pool + [
+                q for q in candidates if (q.category or "branch") == "branch" and (q.branch_code or "").upper() == "CSE"
+            ]
+        cat_pool = branch_pool if branch_pool else [
+            q for q in candidates if (q.category or "branch") == "common"
+        ]
 
-    selected = mcqs + conceptual + output_q
-    if len(selected) < 8:
-        for q in ranked:
-            if q not in selected:
-                selected.append(q)
-            if len(selected) == 8:
+    fresh_pool = [q for q in cat_pool if q.question_text.strip().lower() not in recent_texts]
+    active_pool = fresh_pool if len(fresh_pool) >= min(count, len(cat_pool)) else cat_pool
+
+    def _rank_item(q: QuizQuestion) -> tuple[int, int, int, int, float]:
+        q_subj = (q.subject or "").lower()
+        q_topic = (q.topic or "").lower()
+        subj_hit = 1 if (subj_l and (subj_l in q_subj or q_subj in subj_l)) else 0
+        topic_hit = 1 if (topic_l and (topic_l in q_topic or q_topic in topic_l or topic_l in q_subj or q_subj in topic_l)) else 0
+        diff_hit = 1 if (q.difficulty or "").lower() == diff_l else 0
+        fresh_hit = 0 if q.question_text.strip().lower() in recent_texts else 1
+        return (subj_hit, topic_hit, fresh_hit, diff_hit, random.random())
+
+    ranked = sorted(active_pool, key=_rank_item, reverse=True)[:count]
+
+    # Top up from same category if subject filter returned fewer than requested count
+    if len(ranked) < min(count, len(cat_pool)):
+        seen_ids = {q.id for q in ranked}
+        for q in cat_pool:
+            if q.id not in seen_ids:
+                ranked.append(q)
+                seen_ids.add(q.id)
+            if len(ranked) >= min(count, len(cat_pool)):
                 break
+
+    selected: list[dict[str, Any]] = []
+    for q in ranked:
+        opts = list(safe_json_loads(q.options_json, []))
+        random.shuffle(opts)
+        selected.append(
+            {
+                "question_format": q.question_format or "mcq",
+                "difficulty": q.difficulty or diff_l,
+                "branch_code": q.branch_code or branch_u,
+                "subject": q.subject or subject or "General",
+                "topic": q.topic or topic or q.subject or "General",
+                "category": q.category or cat_l,
+                "question_text": q.question_text,
+                "options": opts,
+                "correct_answer": q.correct_answer,
+                "explanation": q.explanation,
+                "marks": float(getattr(q, "marks", 1.0) or 1.0),
+                "negative_marks": float(getattr(q, "negative_marks", 0.0) or 0.0),
+                "question_source": q.question_source or "curated",
+                "verification_status": "verified",
+            }
+        )
     return selected
 
 
@@ -98,19 +158,25 @@ def serialize_quiz_package(
     *,
     execution_mode: str = "stored",
 ) -> dict[str, Any]:
+    """Serialize quiz package for students strictly hiding correct_answer and explanation prior to submit."""
     attempts = (
         db.query(QuizAttempt)
         .filter(QuizAttempt.user_id == quiz.user_id)
         .order_by(QuizAttempt.id.desc())
-        .limit(8)
+        .limit(10)
         .all()
     )
     return {
         "id": quiz.id,
         "title": quiz.title,
         "topic": quiz.topic,
+        "branch_code": getattr(quiz, "branch_code", None),
+        "subject": getattr(quiz, "subject", None),
+        "category": getattr(quiz, "category", "branch"),
         "difficulty": quiz.difficulty,
         "quiz_type": quiz.quiz_type,
+        "duration_minutes": getattr(quiz, "duration_minutes", 10) or 10,
+        "negative_marking": float(getattr(quiz, "negative_marking", 0.0) or 0.0),
         "scheduled_date": quiz.scheduled_date,
         "status": quiz.status,
         "questions": [
@@ -118,7 +184,12 @@ def serialize_quiz_package(
                 "id": q.id,
                 "question_format": q.question_format,
                 "difficulty": q.difficulty,
+                "branch_code": getattr(q, "branch_code", None),
+                "subject": getattr(q, "subject", None),
+                "category": getattr(q, "category", "branch"),
                 "topic": q.topic,
+                "marks": float(getattr(q, "marks", 1.0) or 1.0),
+                "negative_marks": float(getattr(q, "negative_marks", 0.0) or 0.0),
                 "question_text": q.question_text,
                 "options": safe_json_loads(q.options_json, []),
             }
@@ -128,8 +199,16 @@ def serialize_quiz_package(
             {
                 "id": a.id,
                 "quiz_id": a.quiz_id,
+                "branch_code": getattr(a, "branch_code", None),
+                "subject": getattr(a, "subject", None),
+                "category": getattr(a, "category", None),
+                "difficulty": getattr(a, "difficulty", None),
                 "score": a.score,
                 "total_questions": a.total_questions,
+                "correct_count": getattr(a, "correct_count", a.score),
+                "incorrect_count": getattr(a, "incorrect_count", max(0, a.total_questions - a.score)),
+                "obtained_marks": float(getattr(a, "obtained_marks", a.score) or a.score),
+                "max_marks": float(getattr(a, "max_marks", a.total_questions) or a.total_questions),
                 "percentage": a.percentage,
                 "weak_topics": safe_json_loads(a.weak_topics_json, []),
                 "completed_at": a.completed_at,
@@ -146,52 +225,120 @@ def run_daily_quiz_agent(
     student_ctx: dict[str, Any],
     *,
     topic: str | None = None,
+    subject: str | None = None,
+    branch_code: str | None = None,
+    category: str = "auto",
     difficulty: str = "medium",
     quiz_type: str = "daily",
+    question_count: int = 8,
+    negative_marking: float = 0.0,
+    use_llm: bool = False,
 ) -> dict[str, Any]:
-    """Generate a daily/topic quiz with 5 MCQs, 2 conceptual questions, and 1 output prediction."""
-    resolved_topic = (topic or "").strip() or student_ctx.get("target_job_role") or "Java Loops"
-    today = date.today()
-
-    llm_out, mode, run_id = invoke_structured_llm(
-        system_prompt=(
-            "You are the CareerPilot Daily Quiz Agent. Create a focused 8-question practice quiz "
-            "containing 5 MCQs ('mcq'), 2 conceptual questions ('conceptual'), and 1 output prediction "
-            "question ('output_prediction'). Provide 4 clear options and exact correct_answer."
-        ),
-        user_prompt=(
-            f"Topic: {resolved_topic} | Difficulty: {difficulty} | Type: {quiz_type}\n"
-            "Return title and 8 questions (question_format, question_text, options, correct_answer, explanation)."
-        ),
-        schema_model=_LLMQuizPayload,
-        run_name="daily_quiz_agent",
-        temperature=0.4,
+    """Generate a branch-specific or common MCQ quiz without repeating recent questions."""
+    profile_info = resolve_assessment_profile(
+        db,
+        student_ctx,
+        override_branch=branch_code,
+        override_subject=subject,
+        override_topic=topic,
     )
 
-    if llm_out is not None and llm_out.questions:
-        title = llm_out.title[:180]
-        q_specs = [
-            {
-                "format": q.question_format,
-                "difficulty": difficulty,
-                "topic": resolved_topic,
-                "question_text": q.question_text,
-                "options": q.options,
-                "correct_answer": q.correct_answer,
-                "explanation": q.explanation,
-            }
-            for q in llm_out.questions[:8]
-        ]
+    if category == "common" or _is_common_topic_or_subject(subject, topic) or profile_info["effective_branch"] == "COMMON":
+        resolved_category = "common"
+        eff_branch = "COMMON"
+        resolved_subject = (
+            (subject or "").strip()
+            or (topic or "").strip()
+            or COMMON_QUIZ_SUBJECTS[0]
+        )
     else:
-        title = f"Daily Practice Quiz: {resolved_topic} ({difficulty.title()})"
-        q_specs = _pick_quiz_questions(db, user.id, resolved_topic, difficulty)
+        resolved_category = "branch"
+        eff_branch = profile_info["effective_branch"]
+        resolved_subject = (
+            (subject or "").strip()
+            or (profile_info["quiz_subjects"][0] if profile_info["quiz_subjects"] else COMMON_QUIZ_SUBJECTS[0])
+        )
+
+    resolved_topic = (topic or "").strip() or (subject or "").strip() or resolved_subject
+    today = date.today()
+
+    q_specs = _pick_quiz_questions(
+        db,
+        user,
+        category=resolved_category,
+        branch_code=eff_branch,
+        subject=subject or (resolved_subject if topic is None else None),
+        topic=resolved_topic,
+        difficulty=difficulty,
+        count=question_count,
+    )
+    mode = "structured_fallback"
+    run_id: str | None = None
+
+    if use_llm and len(q_specs) < question_count:
+        llm_out, llm_mode, run_id = invoke_structured_llm(
+            system_prompt=(
+                "You are the CareerPilot Daily Quiz Agent. Create unambiguous conceptual MCQs "
+                "with exactly 4 distinct options, 1 exact correct_answer inside options, and an accurate explanation."
+            ),
+            user_prompt=(
+                f"Category: {resolved_category} | Branch: {eff_branch} | Subject: {resolved_subject} | "
+                f"Topic: {resolved_topic} | Difficulty: {difficulty} | Needed: {question_count - len(q_specs)}"
+            ),
+            schema_model=_LLMQuizPayload,
+            run_name="daily_quiz_agent",
+            temperature=0.3,
+        )
+        if llm_out is not None and llm_out.questions:
+            mode = llm_mode
+            seen_texts = {q["question_text"].strip().lower() for q in q_specs}
+            for item in llm_out.questions:
+                item_dict = item.model_dump()
+                valid, _reason, ver_status = validate_generated_question_item(
+                    item_dict,
+                    kind="quiz",
+                    programming_required=profile_info["programming_required"],
+                    existing_prompts=seen_texts,
+                )
+                if valid and ver_status == "verified":
+                    opts = list(item.options)
+                    random.shuffle(opts)
+                    seen_texts.add(item.question_text.strip().lower())
+                    q_specs.append(
+                        {
+                            "question_format": "mcq",
+                            "difficulty": difficulty,
+                            "branch_code": eff_branch,
+                            "subject": item.subject or resolved_subject,
+                            "topic": item.topic or resolved_topic,
+                            "category": resolved_category,
+                            "question_text": item.question_text,
+                            "options": opts,
+                            "correct_answer": item.correct_answer,
+                            "explanation": item.explanation,
+                            "marks": 1.0,
+                            "negative_marks": float(negative_marking or 0.0),
+                            "question_source": "ai_generated",
+                            "verification_status": "verified",
+                        }
+                    )
+                if len(q_specs) >= question_count:
+                    break
+
+    cat_label = "Common Career Quiz" if resolved_category == "common" else f"{eff_branch} Quiz"
+    title = f"{cat_label}: {resolved_topic} ({difficulty.title()})"
 
     quiz = Quiz(
         user_id=user.id,
-        title=title,
-        topic=resolved_topic,
+        title=title[:180],
+        topic=resolved_topic[:160],
         difficulty=difficulty,
         quiz_type=quiz_type,
+        branch_code=eff_branch,
+        subject=resolved_subject[:120],
+        category=resolved_category,
+        duration_minutes=max(5, len(q_specs) * 2),
+        negative_marking=float(negative_marking or 0.0),
         scheduled_date=today,
         status="ready",
     )
@@ -202,13 +349,22 @@ def run_daily_quiz_agent(
         db.add(
             QuizQuestion(
                 quiz_id=quiz.id,
-                question_format=q.get("format", "mcq"),
+                question_format=q.get("question_format", "mcq"),
                 difficulty=q.get("difficulty", difficulty),
                 topic=q.get("topic", resolved_topic),
                 question_text=q["question_text"],
                 options_json=json.dumps(q.get("options", [])),
                 correct_answer=q["correct_answer"],
                 explanation=q.get("explanation", ""),
+                is_active=True,
+                branch_code=q.get("branch_code", eff_branch),
+                subject=q.get("subject", resolved_subject),
+                category=q.get("category", resolved_category),
+                marks=float(q.get("marks", 1.0)),
+                negative_marks=float(q.get("negative_marks", negative_marking or 0.0)),
+                question_source=q.get("question_source", "curated"),
+                verification_status=q.get("verification_status", "verified"),
+                is_bank_item=False,
             )
         )
 
@@ -220,17 +376,21 @@ def run_daily_quiz_agent(
 
 
 def get_or_create_daily_quiz(db: Session, user: User, student_ctx: dict[str, Any]) -> dict[str, Any]:
-    """Retrieve today's active quiz for the user, or generate one automatically."""
+    """Retrieve today's active branch/profile-aligned quiz for the student, or generate one cleanly."""
     today = date.today()
     existing = (
         db.query(Quiz)
-        .filter(Quiz.user_id == user.id, Quiz.scheduled_date == today)
+        .filter(
+            Quiz.user_id == user.id,
+            Quiz.scheduled_date == today,
+            Quiz.quiz_type == "daily",
+        )
         .order_by(Quiz.id.desc())
         .first()
     )
     if existing and existing.questions:
         return serialize_quiz_package(db, existing, execution_mode="stored")
-    return run_daily_quiz_agent(db, user, student_ctx, quiz_type="daily", difficulty="medium")
+    return run_daily_quiz_agent(db, user, student_ctx, quiz_type="daily", difficulty="medium", category="auto")
 
 
 def evaluate_quiz_submission(
@@ -240,38 +400,58 @@ def evaluate_quiz_submission(
     quiz_id: int,
     answers: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Deterministically grade quiz submission, produce instant explanations, and persist QuizAttempt."""
+    """Deterministically grade quiz submission, apply optional negative marking, and persist QuizAttempt."""
     quiz = db.query(Quiz).filter(Quiz.id == quiz_id, Quiz.user_id == user.id).first()
     if not quiz:
         raise ValueError("Quiz not found")
 
     q_map = {q.id: q for q in quiz.questions}
     score = 0
+    incorrect = 0
+    obtained_marks = 0.0
+    max_marks = 0.0
     weak_topics: list[str] = []
     feedback: list[dict[str, Any]] = []
+    quiz_neg = float(getattr(quiz, "negative_marking", 0.0) or 0.0)
 
     for ans in answers:
         q = q_map.get(ans["question_id"])
         if not q:
             raise ValueError(f"Question {ans['question_id']} does not belong to quiz {quiz_id}")
+        q_marks = float(getattr(q, "marks", 1.0) or 1.0)
+        q_neg = float(getattr(q, "negative_marks", 0.0) or quiz_neg)
+        max_marks += q_marks
+
         is_correct = q.correct_answer.strip().casefold() == ans["answer"].strip().casefold()
-        score += int(is_correct)
-        if not is_correct and q.topic not in weak_topics:
-            weak_topics.append(q.topic)
+        if is_correct:
+            score += 1
+            obtained_marks += q_marks
+        else:
+            incorrect += 1
+            obtained_marks = max(0.0, obtained_marks - q_neg)
+            topic_lbl = getattr(q, "subject", None) or q.topic
+            if topic_lbl and topic_lbl not in weak_topics:
+                weak_topics.append(topic_lbl)
+
         feedback.append(
             {
                 "question_id": q.id,
                 "question_format": q.question_format,
+                "subject": getattr(q, "subject", None),
+                "topic": q.topic,
                 "question_text": q.question_text,
                 "submitted_answer": ans["answer"],
                 "correct_answer": q.correct_answer,
                 "is_correct": is_correct,
+                "marks_awarded": q_marks if is_correct else (-q_neg if q_neg else 0.0),
                 "explanation": q.explanation,
             }
         )
 
     total = len(answers)
-    percentage = round((score / total) * 100, 1) if total else 0.0
+    percentage = round((obtained_marks / max_marks) * 100, 1) if max_marks > 0 else (
+        round((score / total) * 100, 1) if total else 0.0
+    )
     now = datetime.now(timezone.utc)
     quiz.status = "completed"
 
@@ -285,6 +465,14 @@ def evaluate_quiz_submission(
         feedback_json=json.dumps(feedback),
         weak_topics_json=json.dumps(weak_topics),
         completed_at=now,
+        branch_code=getattr(quiz, "branch_code", None),
+        subject=getattr(quiz, "subject", None),
+        category=getattr(quiz, "category", "branch"),
+        difficulty=quiz.difficulty,
+        correct_count=score,
+        incorrect_count=incorrect,
+        obtained_marks=round(obtained_marks, 2),
+        max_marks=round(max_marks, 2),
     )
     db.add(attempt)
     db.commit()
@@ -294,8 +482,16 @@ def evaluate_quiz_submission(
         "attempt_id": attempt.id,
         "quiz_id": quiz.id,
         "topic": quiz.topic,
+        "branch_code": attempt.branch_code,
+        "subject": attempt.subject,
+        "category": attempt.category,
+        "difficulty": attempt.difficulty,
         "score": score,
         "total_questions": total,
+        "correct_count": score,
+        "incorrect_count": incorrect,
+        "obtained_marks": attempt.obtained_marks,
+        "max_marks": attempt.max_marks,
         "percentage": percentage,
         "weak_topics": weak_topics,
         "feedback": feedback,

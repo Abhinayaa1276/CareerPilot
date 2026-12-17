@@ -218,6 +218,8 @@ export const module2Api = {
   getRoadmap: (roadmapId) => requestApi(`/roadmaps/${roadmapId}`),
   updateRoadmapTask: (taskId, payload) =>
     requestApi(`/roadmaps/tasks/${taskId}`, { method: "PUT", body: payload }),
+  getAssessmentContext: (params = {}) =>
+    requestApi("/assessments/context", { params }),
   generateAssessment: (payload) =>
     requestApi("/assessments/generate", { method: "POST", body: payload }),
   listAssessments: () => requestApi("/assessments"),
@@ -378,6 +380,8 @@ export const adminApi = {
   getAnalyticsOverview: () => requestApi("/admin/analytics/overview"),
   listStudents: (filters = {}) => requestApi("/admin/students", { params: filters }),
   getStudent: (studentId) => requestApi(`/admin/students/${studentId}`),
+  getStudentFullProfile: (studentId) =>
+    requestApi(`/admin/students/${studentId}/full-profile`),
   updateStudent: (studentId, payload) =>
     requestApi(`/admin/students/${studentId}`, { method: "PUT", body: payload }),
   updateStudentStatus: (studentId, is_active) =>
@@ -414,7 +418,40 @@ export const adminApi = {
     requestApi(`/admin/resources/${id}`, { method: "PUT", body: payload }),
   verifyResource: (id, payload) =>
     requestApi(`/admin/resources/${id}/verify`, { method: "PATCH", body: payload }),
+  checkResourceLink: (id) =>
+    requestApi(`/admin/resources/${id}/check-link`, { method: "POST" }),
   deleteResource: (id) => requestApi(`/admin/resources/${id}`, { method: "DELETE" }),
+  listCareerSkills: (params = {}) => requestApi("/admin/career-skills", { params }),
+  createCareerSkill: (payload) =>
+    requestApi("/admin/career-skills", { method: "POST", body: payload }),
+  deleteCareerSkill: (id) => requestApi(`/admin/career-skills/${id}`, { method: "DELETE" }),
+  listAssessmentResults: (params = {}) =>
+    requestApi("/admin/assessments/results", { params }),
+  getDetailedReports: (params = {}) =>
+    requestApi("/admin/reports/detailed", { params }),
+  exportDetailedReports: async (format = "csv", params = {}) => {
+    const url = new URL(`${MODULE1_API_BASE}/admin/reports/export`);
+    url.searchParams.set("format", format);
+    Object.entries(params || {}).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && String(value).trim() !== "") {
+        url.searchParams.set(key, String(value));
+      }
+    });
+    const token = getStoredToken();
+    const res = await fetch(url.toString(), {
+      method: "GET",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      throw new Error(`Export failed (${res.status})`);
+    }
+    const blob = await res.blob();
+    const filename =
+      format === "xlsx"
+        ? "careerpilot-analytics-report.xlsx"
+        : "careerpilot-analytics-report.csv";
+    return { blob, filename };
+  },
   // Support & Contact Inbox
   listSupportRequests: (params = {}) =>
     requestApi("/admin/support-requests", { params }),
@@ -472,6 +509,25 @@ export const adminApi = {
     }),
   deleteQuizQuestion: (id) =>
     requestApi(`/admin/quiz-questions/${id}`, { method: "DELETE" }),
+  // Practical Question Bank, AI Review & Practical Assessments
+  listPracticalQuestions: (params = {}) =>
+    requestApi("/admin/practical-questions", { params }),
+  createPracticalQuestion: (payload) =>
+    requestApi("/admin/practical-questions", { method: "POST", body: payload }),
+  updatePracticalQuestion: (id, payload) =>
+    requestApi(`/admin/practical-questions/${id}`, { method: "PUT", body: payload }),
+  verifyPracticalQuestion: (id, payload) =>
+    requestApi(`/admin/practical-questions/${id}/verify`, { method: "PATCH", body: payload }),
+  deletePracticalQuestion: (id) =>
+    requestApi(`/admin/practical-questions/${id}`, { method: "DELETE" }),
+  generateAiQuestions: (payload) =>
+    requestApi("/admin/practical-questions/generate-ai", { method: "POST", body: payload }),
+  listPracticalAssessments: (params = {}) =>
+    requestApi("/admin/practical-assessments", { params }),
+  createPracticalAssessment: (payload) =>
+    requestApi("/admin/practical-assessments", { method: "POST", body: payload }),
+  reviewAssessmentAnswer: (answerId, payload) =>
+    requestApi(`/admin/assessment-answers/${answerId}/review`, { method: "PATCH", body: payload }),
   // AI & System Health Monitoring
   getAiHealth: () => requestApi("/admin/monitoring/ai-health"),
   getSystemHealth: () => requestApi("/admin/monitoring/system-health"),

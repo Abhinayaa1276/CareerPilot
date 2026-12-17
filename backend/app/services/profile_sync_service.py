@@ -179,18 +179,9 @@ def sync_profile_skills_and_roadmap(
         pref.target_job_role_id = matched_role.id
     db.commit()
 
-    # Refresh persisted SkillGap records for the target role when matched
+    # Check whether roadmap creation will already run skill analysis internally
     student_ctx = load_student_context(db, user)
-    if matched_role:
-        run_skill_analysis_agent(
-            db,
-            user,
-            student_ctx,
-            target_role=matched_role.title,
-            job_role_id=matched_role.id,
-        )
-
-    roadmap_created = False
+    will_create_roadmap = False
     if auto_create_roadmap and user.role == "student":
         candidates = {raw_target.lower(), resolved_target.lower()}
         existing_rms = (
@@ -198,19 +189,32 @@ def sync_profile_skills_and_roadmap(
             .filter(LearningRoadmap.user_id == user.id, LearningRoadmap.roadmap_type == "job_preparation")
             .all()
         )
-        already_exists = any(
+        will_create_roadmap = not any(
             (rm.target_job_or_skill or "").strip().lower() in candidates for rm in existing_rms
         )
-        if not already_exists:
-            run_roadmap_generation_agent(
-                db,
-                user,
-                student_ctx,
-                roadmap_type="job_preparation",
-                target=raw_target,
-                duration_weeks=8,
-            )
-            roadmap_created = True
+
+    if matched_role and not will_create_roadmap:
+        run_skill_analysis_agent(
+            db,
+            user,
+            student_ctx,
+            target_role=matched_role.title,
+            job_role_id=matched_role.id,
+            use_llm=False,
+        )
+
+    roadmap_created = False
+    if will_create_roadmap:
+        run_roadmap_generation_agent(
+            db,
+            user,
+            student_ctx,
+            roadmap_type="job_preparation",
+            target=raw_target,
+            duration_weeks=8,
+            use_llm=False,
+        )
+        roadmap_created = True
 
     return {
         "synced_skills": synced_skills,

@@ -574,8 +574,8 @@ def build_personalized_recommendations(
         }
         next_skills = []
 
-    # Integrate with Progress Tracking Agent for real assessment + roadmap metrics
-    progress_report = run_progress_tracking_agent(db, user, student_ctx)
+    # Integrate with Progress Tracking Agent for real assessment + roadmap metrics without blocking on LLM HTTP I/O
+    progress_report = run_progress_tracking_agent(db, user, student_ctx, use_llm=False)
     assessment_avg = float(progress_report.get("average_assessment_score", 0.0))
     roadmap_pct = float(progress_report.get("roadmap_completion_percent", 0.0))
     skill_pct = float(skill_gap_summary["completion_percent"])
@@ -602,26 +602,37 @@ def build_personalized_recommendations(
         top_titles = [r["title"] for r in recommended_roles[:5]]
         missing_json = json.dumps(skill_gap_summary["missing_skills"][:10])
         top_json = json.dumps(top_titles)
+        new_target_role = focus_pair[0]["title"] if focus_pair else explicit_target
         if snap:
-            snap.academic_branch = effective_branch
-            snap.target_role = focus_pair[0]["title"] if focus_pair else explicit_target
-            snap.readiness_percent = overall_readiness
-            snap.top_roles_json = top_json
-            snap.missing_skills_json = missing_json
-            snap.ai_summary = readiness_summary
+            snap_changed = (
+                snap.academic_branch != effective_branch
+                or snap.target_role != new_target_role
+                or snap.readiness_percent != overall_readiness
+                or snap.top_roles_json != top_json
+                or snap.missing_skills_json != missing_json
+                or snap.ai_summary != readiness_summary
+            )
+            if snap_changed:
+                snap.academic_branch = effective_branch
+                snap.target_role = new_target_role
+                snap.readiness_percent = overall_readiness
+                snap.top_roles_json = top_json
+                snap.missing_skills_json = missing_json
+                snap.ai_summary = readiness_summary
+                db.commit()
         else:
             db.add(
                 RecommendationSnapshot(
                     user_id=user.id,
                     academic_branch=effective_branch,
-                    target_role=focus_pair[0]["title"] if focus_pair else explicit_target,
+                    target_role=new_target_role,
                     readiness_percent=overall_readiness,
                     top_roles_json=top_json,
                     missing_skills_json=missing_json,
                     ai_summary=readiness_summary,
                 )
             )
-        db.commit()
+            db.commit()
 
     completeness = _compute_profile_completeness(profile, pref, student_ctx)
     return {

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.agents.llm_client import configure_langsmith_env, is_llm_configured
+from app.agents.mcp_tools import call_mcp_tool, list_mcp_tools
 from app.agents.orchestrator import ALL_SPECIALIZED_AGENTS, run_orchestration_workflow
 from app.agents.specialized.exam_prep_agent import run_exam_preparation_agent, serialize_exam
 from app.agents.specialized.job_prep_agent import run_job_preparation_agent, serialize_job_role
@@ -40,6 +41,8 @@ from app.schemas.module2 import (
     JobPreparationPlanOut,
     JobPrepareRequest,
     JobRoleOut,
+    MCPCallRequest,
+    MCPCallResponse,
     OrchestrateRequest,
     OrchestrateResponse,
     SkillAnalysisReportOut,
@@ -117,6 +120,7 @@ def get_agents_status(
         "langsmith_enabled": configure_langsmith_env(),
         "langsmith_project": settings.LANGSMITH_PROJECT,
         "registered_agents": ALL_SPECIALIZED_AGENTS,
+        "mcp_tools": list_mcp_tools(),
         "recent_executions": [
             {
                 "id": log.id,
@@ -132,6 +136,28 @@ def get_agents_status(
             for log in logs
         ],
     }
+
+
+@router.get("/agents/mcp/tools", tags=["Module 2 Orchestration"])
+def get_mcp_tools_catalog(
+    _: User = Depends(get_current_user),
+):
+    """List Model Context Protocol (MCP) tool schemas available to CareerPilot agents."""
+    return {"tools": list_mcp_tools()}
+
+
+@router.post("/agents/mcp/call", response_model=MCPCallResponse, tags=["Module 2 Orchestration"])
+def invoke_mcp_tool_endpoint(
+    data: MCPCallRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Execute a registered CareerPilot MCP tool strictly scoped to the authenticated student."""
+    try:
+        out = call_mcp_tool(db, user, data.tool_name, data.arguments)
+        return MCPCallResponse(tool_name=data.tool_name, status="completed", result=out)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # --- Jobs (Agent 1) ---

@@ -10,7 +10,7 @@ from langgraph.graph import END, StateGraph
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.agents.llm_client import configure_langsmith_env, invoke_structured_llm
+from app.agents.llm_client import configure_langsmith_env, invoke_structured_llm, is_llm_configured
 from app.agents.specialized.daily_assessment_agent import run_daily_assessment_agent
 from app.agents.specialized.daily_quiz_agent import run_daily_quiz_agent
 from app.agents.specialized.exam_prep_agent import run_exam_preparation_agent
@@ -241,6 +241,11 @@ def run_orchestration_workflow(
         }
 
     def job_prep_node(state: OrchestratorState) -> OrchestratorState:
+        gap_out = (state.get("agent_outputs") or {}).get("skill_analysis_agent", {})
+        missing = gap_out.get("missing_skills") or []
+        focus = state["query"]
+        if missing:
+            focus = f"{focus} | Priority gaps: {', '.join(missing[:4])}"
         return _run_and_record(
             state,
             "job_preparation_agent",
@@ -249,7 +254,7 @@ def run_orchestration_workflow(
                 user,
                 state["student_ctx"],
                 job_title=state.get("target_role"),
-                custom_focus=state["query"],
+                custom_focus=focus,
             ),
         )
 
@@ -309,6 +314,7 @@ def run_orchestration_workflow(
                 state["student_ctx"],
                 roadmap_type=r_type,
                 target=target,
+                use_llm=is_llm_configured(),
             ),
         )
 
@@ -322,6 +328,7 @@ def run_orchestration_workflow(
                 user,
                 state["student_ctx"],
                 topic=state.get("target_skill") or state.get("target_role"),
+                job_role=state.get("target_role") or state["student_ctx"].get("target_job_role"),
                 difficulty=diff,
             ),
         )

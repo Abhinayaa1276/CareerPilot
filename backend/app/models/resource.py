@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base, TimestampMixin
@@ -38,6 +38,11 @@ class LearningResource(TimestampMixin, Base):
     related_role: Mapped[str | None] = mapped_column(String(160), index=True, nullable=True)
     related_exam: Mapped[str | None] = mapped_column(String(160), index=True, nullable=True)
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    verification_status: Mapped[str] = mapped_column(
+        String(30), default="pending", server_default=text("'pending'"), index=True, nullable=False
+    )
+    last_check_http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    verification_error: Mapped[str | None] = mapped_column(String(280), nullable=True)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     verified_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True

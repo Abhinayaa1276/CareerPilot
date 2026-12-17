@@ -48,8 +48,9 @@ export function AdminResourcesPanel({ skills = [], canWrite = false, onNotify, o
     exam: "",
     topic: "",
     resource_type: "",
-    verified: "",
+    verification_status: "",
   });
+  const [probingId, setProbingId] = useState(null);
 
   const loadResources = useCallback(async () => {
     setLoading(true);
@@ -60,8 +61,7 @@ export function AdminResourcesPanel({ skills = [], canWrite = false, onNotify, o
       if (filters.exam.trim()) params.exam = filters.exam.trim();
       if (filters.topic.trim()) params.topic = filters.topic.trim();
       if (filters.resource_type) params.resource_type = filters.resource_type;
-      if (filters.verified === "true") params.verified = true;
-      if (filters.verified === "false") params.verified = false;
+      if (filters.verification_status) params.verification_status = filters.verification_status;
       const list = await adminApi.listResources(params);
       setResources(Array.isArray(list) ? list : []);
     } catch (err) {
@@ -134,20 +134,44 @@ export function AdminResourcesPanel({ skills = [], canWrite = false, onNotify, o
     });
   };
 
-  const handleVerifyAction = async (item, isVerified, reverify = false) => {
+  const handleCheckLink = async (item) => {
+    if (!canWrite) return;
+    setProbingId(item.id);
+    try {
+      const res = await adminApi.checkResourceLink(item.id);
+      if (res?.probe?.reachable) {
+        onNotify?.(`Link reachable (HTTP ${res.probe.http_status || 200}). Ready for verification.`);
+      } else {
+        onError?.(`Link check failed: ${res?.probe?.error || "Unreachable"}. Marked as broken.`);
+      }
+      loadResources();
+    } catch (err) {
+      onError?.(err.message || "Unable to probe link.");
+    } finally {
+      setProbingId(null);
+    }
+  };
+
+  const handleVerifyAction = async (item, status, reverify = false, runLinkCheck = false) => {
     if (!canWrite) return;
     try {
-      await adminApi.verifyResource(item.id, { is_verified: isVerified, reverify });
-      onNotify?.(
-        isVerified
-          ? reverify
-            ? `Re-verified "${item.title}".`
-            : `Marked "${item.title}" as Verified.`
-          : `Marked "${item.title}" as Unverified.`
-      );
+      await adminApi.verifyResource(item.id, {
+        status,
+        is_verified: status === "verified",
+        reverify,
+        run_link_check: runLinkCheck,
+      });
+      const labels = {
+        verified: reverify ? `Re-verified "${item.title}".` : `Verified "${item.title}".`,
+        broken: `Marked "${item.title}" as broken/inaccessible.`,
+        unverified: `Marked "${item.title}" as unverified.`,
+        pending: `Moved "${item.title}" back to pending review.`,
+      };
+      onNotify?.(labels[status] || "Verification status updated.");
       loadResources();
     } catch (err) {
       onError?.(err.message || "Unable to update verification status.");
+      loadResources();
     }
   };
 
@@ -210,13 +234,15 @@ export function AdminResourcesPanel({ skills = [], canWrite = false, onNotify, o
           <option value="project">Project</option>
         </select>
         <select
-          value={filters.verified}
-          onChange={(e) => setFilters({ ...filters, verified: e.target.value })}
+          value={filters.verification_status}
+          onChange={(e) => setFilters({ ...filters, verification_status: e.target.value })}
           className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
         >
           <option value="">All Verification States</option>
-          <option value="true">Verified Only</option>
-          <option value="false">Unverified Only</option>
+          <option value="pending">Pending Verification</option>
+          <option value="verified">Verified</option>
+          <option value="broken">Broken / Inaccessible</option>
+          <option value="unverified">Unverified</option>
         </select>
       </div>
 
@@ -389,17 +415,30 @@ export function AdminResourcesPanel({ skills = [], canWrite = false, onNotify, o
                           {item.title}
                           <ExternalLink className="h-3.5 w-3.5" />
                         </a>
-                        {item.is_verified ? (
+                        {item.verification_status === "verified" || item.is_verified ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
                             <CheckCircle2 className="h-3 w-3" /> Verified
                           </span>
+                        ) : item.verification_status === "broken" ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 border border-rose-200 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700">
+                            <XCircle className="h-3 w-3" /> Broken Link
+                          </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700">
-                            <ShieldAlert className="h-3 w-3" /> Unverified
+                            <ShieldAlert className="h-3 w-3" />{" "}
+                            {item.verification_status === "unverified" ? "Unverified" : "Pending Verification"}
+                          </span>
+                        )}
+                        {item.last_check_http_status && (
+                          <span className="rounded bg-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                            HTTP {item.last_check_http_status}
                           </span>
                         )}
                       </div>
                       <p className="text-xs text-slate-500 break-all">{item.url}</p>
+                      {item.verification_error && (
+                        <p className="text-[11px] text-rose-600 font-medium">{item.verification_error}</p>
+                      )}
                     </div>
                   </div>
 
@@ -446,31 +485,49 @@ export function AdminResourcesPanel({ skills = [], canWrite = false, onNotify, o
                     </div>
                     {canWrite && (
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={probingId === item.id}
+                          onClick={() => handleCheckLink(item)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-royal-200 bg-royal-50 px-2.5 py-1 text-[11px] font-semibold text-royal-700 hover:bg-royal-100 disabled:opacity-50"
+                        >
+                          <RefreshCw className={`h-3 w-3 ${probingId === item.id ? "animate-spin" : ""}`} />
+                          Check Link
+                        </button>
                         {!item.is_verified ? (
                           <button
                             type="button"
-                            onClick={() => handleVerifyAction(item, true, false)}
+                            onClick={() => handleVerifyAction(item, "verified", false, true)}
                             className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
                           >
-                            <CheckCircle2 className="h-3 w-3" /> Mark Verified
+                            <CheckCircle2 className="h-3 w-3" /> Verify Link &amp; Approve
                           </button>
                         ) : (
                           <>
                             <button
                               type="button"
-                              onClick={() => handleVerifyAction(item, true, true)}
+                              onClick={() => handleVerifyAction(item, "verified", true, true)}
                               className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
                             >
                               <RefreshCw className="h-3 w-3" /> Re-verify
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleVerifyAction(item, false, false)}
+                              onClick={() => handleVerifyAction(item, "unverified", false, false)}
                               className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-700 hover:bg-amber-100"
                             >
                               <XCircle className="h-3 w-3" /> Unverify
                             </button>
                           </>
+                        )}
+                        {item.verification_status !== "broken" && (
+                          <button
+                            type="button"
+                            onClick={() => handleVerifyAction(item, "broken", false, false)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                          >
+                            <XCircle className="h-3 w-3" /> Mark Broken
+                          </button>
                         )}
                         <button
                           type="button"

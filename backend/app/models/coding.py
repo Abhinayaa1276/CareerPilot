@@ -48,6 +48,16 @@ class CodingQuestion(TimestampMixin, Base):
     is_published: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=text("1"), index=True, nullable=False
     )
+    branch_code: Mapped[str | None] = mapped_column(String(40), index=True, nullable=True)
+    related_roles_json: Mapped[str] = mapped_column(
+        Text, default="[]", server_default=text("'[]'"), nullable=False
+    )
+    question_source: Mapped[str] = mapped_column(
+        String(30), default="curated", server_default=text("'curated'"), nullable=False
+    )
+    verification_status: Mapped[str] = mapped_column(
+        String(30), default="verified", server_default=text("'verified'"), nullable=False
+    )
 
     assessment: Mapped["Assessment | None"] = relationship()
     test_cases: Mapped[list["CodingTestCase"]] = relationship(

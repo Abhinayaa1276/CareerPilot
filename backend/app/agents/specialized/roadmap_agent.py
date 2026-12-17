@@ -225,6 +225,7 @@ def run_roadmap_generation_agent(
     target: str | None = None,
     start_date: date | None = None,
     duration_weeks: int = 8,
+    use_llm: bool = True,
 ) -> dict[str, Any]:
     """Generate and persist a personalized Job Preparation or Skill Development roadmap."""
     start = start_date or date.today()
@@ -233,20 +234,23 @@ def run_roadmap_generation_agent(
     if roadmap_type == "skill_development":
         resolved_target = (target or "Python").strip()
         cur_level = int(student_ctx.get("skill_level_map", {}).get(resolved_target.lower(), 0))
-        llm_out, mode, run_id = invoke_structured_llm(
-            system_prompt=(
-                "You are the CareerPilot Skill Development Roadmap Agent. Create a structured week-by-week "
-                "skill roadmap customized to the student's current level."
-            ),
-            user_prompt=(
-                f"Skill: {resolved_target} | Student Current Level: {cur_level}/5\n"
-                f"Student Academic Info: {student_ctx.get('academic')}\n"
-                f"Duration: {min(duration_weeks, 8)} weeks\n"
-                "Return title and 6 sequential week phases (phase_name, learning_topics, daily_task, estimated_duration, priority)."
-            ),
-            schema_model=_LLMRoadmapSpec,
-            run_name="skill_roadmap_agent",
-        )
+        if use_llm:
+            llm_out, mode, run_id = invoke_structured_llm(
+                system_prompt=(
+                    "You are the CareerPilot Skill Development Roadmap Agent. Create a structured week-by-week "
+                    "skill roadmap customized to the student's current level."
+                ),
+                user_prompt=(
+                    f"Skill: {resolved_target} | Student Current Level: {cur_level}/5\n"
+                    f"Student Academic Info: {student_ctx.get('academic')}\n"
+                    f"Duration: {min(duration_weeks, 8)} weeks\n"
+                    "Return title and 6 sequential week phases (phase_name, learning_topics, daily_task, estimated_duration, priority)."
+                ),
+                schema_model=_LLMRoadmapSpec,
+                run_name="skill_roadmap_agent",
+            )
+        else:
+            llm_out, mode, run_id = None, "structured_fallback", None
         if llm_out is not None:
             title = llm_out.title
             phases_spec = [
@@ -287,7 +291,7 @@ def run_roadmap_generation_agent(
             role_data = serialize_job_role(role)
             tech_topics = role_data["technical_interview_topics"]
             gap_analysis = run_skill_analysis_agent(
-                db, user, student_ctx, target_role=role.title, job_role_id=role.id
+                db, user, student_ctx, target_role=role.title, job_role_id=role.id, use_llm=use_llm
             )
             missing_skills = gap_analysis["missing_skills"] + gap_analysis["skills_needing_improvement"]
         else:
@@ -300,22 +304,25 @@ def run_roadmap_generation_agent(
             ]
             missing_skills = [resolved_target, "Core Fundamentals", "Applied Project Practice"]
 
-        llm_out, mode, run_id = invoke_structured_llm(
-            system_prompt=(
-                "You are the CareerPilot Job Preparation Roadmap Agent. Build a personalized phased "
-                "job preparation roadmap prioritized around the student's identified skill gaps."
-            ),
-            user_prompt=(
-                f"Target Job: {resolved_target}\n"
-                f"Career Goal: {student_ctx.get('academic', {}).get('career_goal')}\n"
-                f"Existing Skills: {student_ctx.get('skills', [])}\n"
-                f"Missing / Gap Skills: {missing_skills}\n"
-                f"Technical Topics: {tech_topics}\n"
-                "Return title and 6-8 sequential phases (phase_name, learning_topics, daily_task, estimated_duration, priority)."
-            ),
-            schema_model=_LLMRoadmapSpec,
-            run_name="job_roadmap_agent",
-        )
+        if use_llm:
+            llm_out, mode, run_id = invoke_structured_llm(
+                system_prompt=(
+                    "You are the CareerPilot Job Preparation Roadmap Agent. Build a personalized phased "
+                    "job preparation roadmap prioritized around the student's identified skill gaps."
+                ),
+                user_prompt=(
+                    f"Target Job: {resolved_target}\n"
+                    f"Career Goal: {student_ctx.get('academic', {}).get('career_goal')}\n"
+                    f"Existing Skills: {student_ctx.get('skills', [])}\n"
+                    f"Missing / Gap Skills: {missing_skills}\n"
+                    f"Technical Topics: {tech_topics}\n"
+                    "Return title and 6-8 sequential phases (phase_name, learning_topics, daily_task, estimated_duration, priority)."
+                ),
+                schema_model=_LLMRoadmapSpec,
+                run_name="job_roadmap_agent",
+            )
+        else:
+            llm_out, mode, run_id = None, "structured_fallback", None
         if llm_out is not None:
             title = llm_out.title
             phases_spec = [

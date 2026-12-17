@@ -7,6 +7,7 @@ from app.models.skill import Skill, StudentSkill
 from app.models.user import User
 from app.schemas.career import SkillCreate, SkillOut
 from app.services.audit_service import record_admin_audit
+from app.services.skill_standardization import find_overlapping_skill, standardize_skill_name
 
 router = APIRouter()
 
@@ -22,9 +23,17 @@ def create_skill(
     db: Session = Depends(get_db),
     actor: User = Depends(require_permission("content:write")),
 ):
-    if db.query(Skill).filter_by(name=data.name).first():
-        raise HTTPException(409, "Skill already exists")
-    item = Skill(**data.model_dump())
+    canonical_name = standardize_skill_name(data.name)
+    if not canonical_name:
+        raise HTTPException(422, "Skill name must not be empty")
+    existing = find_overlapping_skill(db, canonical_name)
+    if existing:
+        raise HTTPException(409, f"Skill already exists as '{existing.name}'")
+    item = Skill(
+        name=canonical_name,
+        category=data.category.strip() if data.category else None,
+        description=data.description.strip() if data.description else None,
+    )
     db.add(item)
     db.flush()
     record_admin_audit(
@@ -33,7 +42,7 @@ def create_skill(
         action="create_skill",
         target_type="skill",
         target_id=item.id,
-        metadata={"name": item.name},
+        metadata={"name": item.name, "input_name": data.name},
     )
     db.commit()
     db.refresh(item)
@@ -50,8 +59,16 @@ def update_skill(
     item = db.get(Skill, skill_id)
     if not item:
         raise HTTPException(404, "Skill not found")
-    for key, value in data.model_dump().items():
-        setattr(item, key, value)
+    canonical_name = standardize_skill_name(data.name)
+    if not canonical_name:
+        raise HTTPException(422, "Skill name must not be empty")
+    existing = find_overlapping_skill(db, canonical_name, exclude_id=skill_id)
+    if existing:
+        raise HTTPException(409, f"Overlapping skill already exists as '{existing.name}'")
+
+    item.name = canonical_name
+    item.category = data.category.strip() if data.category else None
+    item.description = data.description.strip() if data.description else None
     record_admin_audit(
         db,
         actor=actor,

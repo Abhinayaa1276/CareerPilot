@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -19,33 +19,74 @@ import {
   Settings,
   ShieldCheck,
   Trash2,
-  UserCheck,
   Users,
   X,
 } from "lucide-react";
 import { Logo } from "../components/Logo";
 import { ProfileMenuButton } from "../components/ProfileMenuButton";
-import { AdminAiHealthPanel } from "../components/admin/AdminAiHealthPanel";
-import { AdminAuditLogsPanel } from "../components/admin/AdminAuditLogsPanel";
-import { AdminCatalogsPanel } from "../components/admin/AdminCatalogsPanel";
-import { AdminCodingPanel } from "../components/admin/AdminCodingPanel";
-import { AdminOverviewPanel } from "../components/admin/AdminOverviewPanel";
-import { AdminResourcesPanel } from "../components/admin/AdminResourcesPanel";
-import { AdminSettingsPanel } from "../components/admin/AdminSettingsPanel";
-import { AdminSupportPanel } from "../components/admin/AdminSupportPanel";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import { useAuth } from "../context/AuthContext";
 import { adminApi } from "../services/api";
+
+const AdminAiHealthPanel = lazy(() =>
+  import("../components/admin/AdminAiHealthPanel").then((m) => ({ default: m.AdminAiHealthPanel }))
+);
+const AdminAssessmentResultsPanel = lazy(() =>
+  import("../components/admin/AdminAssessmentResultsPanel").then((m) => ({
+    default: m.AdminAssessmentResultsPanel,
+  }))
+);
+const AdminAuditLogsPanel = lazy(() =>
+  import("../components/admin/AdminAuditLogsPanel").then((m) => ({
+    default: m.AdminAuditLogsPanel,
+  }))
+);
+const AdminCatalogsPanel = lazy(() =>
+  import("../components/admin/AdminCatalogsPanel").then((m) => ({ default: m.AdminCatalogsPanel }))
+);
+const AdminCodingPanel = lazy(() =>
+  import("../components/admin/AdminCodingPanel").then((m) => ({ default: m.AdminCodingPanel }))
+);
+const AdminOverviewPanel = lazy(() =>
+  import("../components/admin/AdminOverviewPanel").then((m) => ({ default: m.AdminOverviewPanel }))
+);
+const AdminQuizBankPanel = lazy(() =>
+  import("../components/admin/AdminQuizBankPanel").then((m) => ({ default: m.AdminQuizBankPanel }))
+);
+const AdminPracticalBankPanel = lazy(() =>
+  import("../components/admin/AdminPracticalBankPanel").then((m) => ({
+    default: m.AdminPracticalBankPanel,
+  }))
+);
+const AdminReportsPanel = lazy(() =>
+  import("../components/admin/AdminReportsPanel").then((m) => ({ default: m.AdminReportsPanel }))
+);
+const AdminResourcesPanel = lazy(() =>
+  import("../components/admin/AdminResourcesPanel").then((m) => ({
+    default: m.AdminResourcesPanel,
+  }))
+);
+const AdminSettingsPanel = lazy(() =>
+  import("../components/admin/AdminSettingsPanel").then((m) => ({ default: m.AdminSettingsPanel }))
+);
+const AdminStudentProfileView = lazy(() =>
+  import("../components/admin/AdminStudentProfileView").then((m) => ({
+    default: m.AdminStudentProfileView,
+  }))
+);
+const AdminSupportPanel = lazy(() =>
+  import("../components/admin/AdminSupportPanel").then((m) => ({ default: m.AdminSupportPanel }))
+);
 
 const ADMIN_SIDEBAR_ITEMS = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, requiredAny: ["analytics:read"] },
   { id: "students", label: "Student Management", icon: Users, requiredAny: ["students:read"] },
-  { id: "profiles", label: "Student Profiles", icon: UserCheck, requiredAny: ["students:read"] },
   { id: "support", label: "Support & Contact", icon: LifeBuoy, requiredAny: ["support:read", "support:write"] },
   { id: "careers", label: "Career Management", icon: Briefcase, requiredAny: ["content:read", "content:write"] },
   { id: "skills", label: "Skill Management", icon: Layers, requiredAny: ["content:read", "content:write"] },
   { id: "assessments", label: "Assessment Management", icon: ClipboardList, requiredAny: ["assessments:read", "assessments:write"] },
   { id: "resources", label: "Learning Resources", icon: BookOpen, requiredAny: ["content:read", "content:write"] },
-  { id: "catalogs", label: "Branches & Exam Catalog", icon: GitBranch, requiredAny: ["content:read", "assessments:read"] },
+  { id: "catalogs", label: "Branch & Exam Catalog", icon: GitBranch, requiredAny: ["content:read"] },
   { id: "reports", label: "Reports & Analytics", icon: BarChart3, requiredAny: ["analytics:read"] },
   { id: "monitoring", label: "AI & System Health", icon: Activity, requiredAny: ["analytics:read"] },
   { id: "audit", label: "Audit Logs", icon: ShieldCheck, requiredAny: ["audit:read"] },
@@ -132,9 +173,17 @@ export function AdminDashboard({ navigate }) {
 
   const [careers, setCareers] = useState([]);
   const [skills, setSkills] = useState([]);
+  const [careerSkills, setCareerSkills] = useState([]);
   const [assessments, setAssessments] = useState([]);
+  const [profileStudentId, setProfileStudentId] = useState(null);
 
   const [careerForm, setCareerForm] = useState({ title: "", industry: "", description: "" });
+  const [careerSkillForm, setCareerSkillForm] = useState({
+    career_id: "",
+    skill_id: "",
+    importance: 3,
+    required_level: 3,
+  });
   const [skillForm, setSkillForm] = useState({ name: "", category: "", description: "" });
   const [assessmentForm, setAssessmentForm] = useState({
     title: "",
@@ -153,6 +202,8 @@ export function AdminDashboard({ navigate }) {
     window.setTimeout(() => setNotice(""), 3500);
   }, []);
 
+  const loadedSectionsRef = useRef(new Set());
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -160,28 +211,20 @@ export function AdminDashboard({ navigate }) {
       const tasks = [];
       if (can("analytics:read")) {
         tasks.push(
-          adminApi.getDashboardStats().then((res) => res && setStats(res)),
-          adminApi.getAnalyticsOverview().then((res) => setAnalytics(res)).catch(() => null)
+          adminApi.getDashboardStats().then((res) => res && setStats(res))
         );
+        // Fetch detailed overview charts in background without blocking critical paint
+        adminApi.getAnalyticsOverview().then((res) => setAnalytics(res)).catch(() => null);
       }
       if (can("students:read")) {
         tasks.push(
           adminApi.listStudents().then((studList) => {
             setStudents(studList || []);
-            if (studList?.length && !selectedStudent) {
-              setSelectedStudent(studList[0]);
+            if (studList?.length) {
+              setSelectedStudent((prev) => prev || studList[0]);
             }
           })
         );
-      }
-      if (can("content:read") || can("content:write") || can("assessments:read")) {
-        tasks.push(
-          adminApi.listCareers().then((list) => setCareers(list || [])),
-          adminApi.listSkills().then((list) => setSkills(list || []))
-        );
-      }
-      if (can("assessments:read") || can("assessments:write")) {
-        tasks.push(adminApi.listAssessments().then((list) => setAssessments(list || [])));
       }
       await Promise.all(tasks);
     } catch (err) {
@@ -189,11 +232,43 @@ export function AdminDashboard({ navigate }) {
     } finally {
       setLoading(false);
     }
-  }, [can, selectedStudent]);
+  }, [can]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    const needsCatalogs =
+      activeTab === "careers" || activeTab === "skills" || activeTab === "resources";
+    if (
+      needsCatalogs &&
+      !loadedSectionsRef.current.has("catalogs") &&
+      (can("content:read") || can("content:write") || can("assessments:read"))
+    ) {
+      loadedSectionsRef.current.add("catalogs");
+      Promise.all([
+        adminApi.listCareers().then((list) => setCareers(list || [])),
+        adminApi.listSkills().then((list) => setSkills(list || [])),
+        adminApi.listCareerSkills().then((list) => setCareerSkills(list || [])).catch(() => []),
+      ]).catch(() => {
+        loadedSectionsRef.current.delete("catalogs");
+      });
+    }
+    if (
+      activeTab === "assessments" &&
+      !loadedSectionsRef.current.has("assessments") &&
+      (can("assessments:read") || can("assessments:write"))
+    ) {
+      loadedSectionsRef.current.add("assessments");
+      adminApi
+        .listAssessments()
+        .then((list) => setAssessments(list || []))
+        .catch(() => {
+          loadedSectionsRef.current.delete("assessments");
+        });
+    }
+  }, [activeTab, can]);
 
   const refreshStudentsAndStats = async () => {
     const [statsRes, studList] = await Promise.all([
@@ -306,9 +381,43 @@ export function AdminDashboard({ navigate }) {
     try {
       await adminApi.deleteCareer(id);
       setCareers((prev) => prev.filter((c) => c.id !== id));
+      setCareerSkills((prev) => prev.filter((cs) => cs.career_id !== id));
       showNotice("Career removed.");
     } catch (err) {
       setError(err.message || "Failed to delete career.");
+    }
+  };
+
+  const handleLinkCareerSkill = async (event) => {
+    event.preventDefault();
+    if (!careerSkillForm.career_id || !careerSkillForm.skill_id) return;
+    setError("");
+    try {
+      const saved = await adminApi.createCareerSkill({
+        career_id: Number(careerSkillForm.career_id),
+        skill_id: Number(careerSkillForm.skill_id),
+        importance: Number(careerSkillForm.importance || 3),
+        required_level: Number(careerSkillForm.required_level || 3),
+      });
+      setCareerSkills((prev) => {
+        const filtered = prev.filter((item) => item.id !== saved.id);
+        return [...filtered, saved];
+      });
+      setCareerSkillForm({ career_id: careerSkillForm.career_id, skill_id: "", importance: 3, required_level: 3 });
+      showNotice(`Linked skill "${saved.skill_name}" to "${saved.career_title}".`);
+    } catch (err) {
+      setError(err.message || "Failed to link skill to career.");
+    }
+  };
+
+  const handleDeleteCareerSkill = async (mappingId) => {
+    if (!window.confirm("Remove this skill requirement from the career?")) return;
+    try {
+      await adminApi.deleteCareerSkill(mappingId);
+      setCareerSkills((prev) => prev.filter((item) => item.id !== mappingId));
+      showNotice("Career-skill mapping removed.");
+    } catch (err) {
+      setError(err.message || "Failed to remove career-skill mapping.");
     }
   };
 
@@ -516,7 +625,14 @@ export function AdminDashboard({ navigate }) {
               Loading admin console...
             </div>
           ) : (
-            <>
+            <ErrorBoundary resetKey={activeTab}>
+              <Suspense
+                fallback={
+                  <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+                    Loading module...
+                  </div>
+                }
+              >
               {activeTab === "dashboard" && (
                 <AdminOverviewPanel
                   stats={stats}
@@ -719,12 +835,12 @@ export function AdminDashboard({ navigate }) {
                                   type="button"
                                   onClick={() => {
                                     setSelectedStudent(s);
-                                    setActiveTab("profiles");
+                                    setProfileStudentId((prev) => (prev === s.id ? null : s.id));
                                   }}
                                   className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
                                 >
                                   <Eye className="h-3.5 w-3.5" />
-                                  Profile
+                                  {profileStudentId === s.id ? "Hide Profile" : "Profile"}
                                 </button>
                                 <button
                                   type="button"
@@ -762,126 +878,19 @@ export function AdminDashboard({ navigate }) {
                       </tbody>
                     </table>
                   </div>
-                </div>
-              )}
 
-              {activeTab === "profiles" && (
-                <div className="grid gap-6 lg:grid-cols-12">
-                  <div className="lg:col-span-4 rounded-2xl border border-slate-200 bg-white p-5">
-                    <h2 className="font-display text-base font-bold text-navy-900">
-                      Students ({students.length})
-                    </h2>
-                    <ul className="mt-3 space-y-1.5 max-h-[480px] overflow-y-auto">
-                      {students.map((s) => (
-                        <li key={s.id}>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedStudent(s)}
-                            className={`w-full rounded-xl px-3.5 py-2.5 text-left text-sm transition-colors ${
-                              selectedStudent?.id === s.id
-                                ? "bg-royal-50 text-royal-700 font-semibold"
-                                : "hover:bg-slate-50 text-slate-700"
-                            }`}
-                          >
-                            <p>{s.full_name}</p>
-                            <p className="text-xs text-slate-500">{s.email}</p>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <div className="lg:col-span-8 rounded-2xl border border-slate-200 bg-white p-6">
-                    {!selectedStudent ? (
-                      <p className="text-sm text-slate-500">Select a student to view profile.</p>
-                    ) : (
-                      <div className="space-y-4">
-                        <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-                          <div>
-                            <h2 className="font-display text-xl font-bold text-navy-900">
-                              {selectedStudent.full_name}
-                            </h2>
-                            <p className="text-xs text-slate-500">
-                              {selectedStudent.email} &bull; {selectedStudent.phone_number || "No phone"}
-                            </p>
-                          </div>
-                          <span
-                            className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                              selectedStudent.is_active
-                                ? "bg-emerald-50 text-emerald-700"
-                                : "bg-rose-50 text-rose-700"
-                            }`}
-                          >
-                            {selectedStudent.is_active ? "Active" : "Inactive"}
-                          </span>
-                        </div>
-
-                        <dl className="grid gap-4 sm:grid-cols-2 text-sm">
-                          <div>
-                            <dt className="text-xs text-slate-500">College Name</dt>
-                            <dd className="font-medium text-navy-900">
-                              {selectedStudent.profile?.college_name || "—"}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-xs text-slate-500">University</dt>
-                            <dd className="font-medium text-navy-900">
-                              {selectedStudent.profile?.university || "—"}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-xs text-slate-500">Degree &amp; Department</dt>
-                            <dd className="font-medium text-navy-900">
-                              {[selectedStudent.profile?.degree, selectedStudent.profile?.department]
-                                .filter(Boolean)
-                                .join(" • ") || "—"}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-xs text-slate-500">Academic / Grad Year</dt>
-                            <dd className="font-medium text-navy-900">
-                              {[
-                                selectedStudent.profile?.academic_year,
-                                selectedStudent.profile?.graduation_year,
-                              ]
-                                .filter(Boolean)
-                                .join(" • ") || "—"}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-xs text-slate-500">CGPA</dt>
-                            <dd className="font-medium text-navy-900">
-                              {selectedStudent.profile?.cgpa ?? "—"}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-xs text-slate-500">Target Job Role / Goal</dt>
-                            <dd className="font-medium text-navy-900">
-                              {selectedStudent.profile?.target_job_role ||
-                                selectedStudent.profile?.career_goal ||
-                                "—"}
-                            </dd>
-                          </div>
-                          <div className="sm:col-span-2">
-                            <dt className="text-xs text-slate-500">Technical Skills</dt>
-                            <dd className="font-medium text-navy-900">
-                              {selectedStudent.profile?.technical_skills || "—"}
-                            </dd>
-                          </div>
-                          <div className="sm:col-span-2">
-                            <dt className="text-xs text-slate-500">Non-Technical Skills</dt>
-                            <dd className="font-medium text-navy-900">
-                              {selectedStudent.profile?.non_technical_skills || "—"}
-                            </dd>
-                          </div>
-                        </dl>
-                      </div>
-                    )}
-                  </div>
+                  {profileStudentId && (
+                    <AdminStudentProfileView
+                      studentId={profileStudentId}
+                      onClose={() => setProfileStudentId(null)}
+                      onError={setError}
+                    />
+                  )}
                 </div>
               )}
 
               {activeTab === "careers" && (
+                <div className="space-y-6">
                 <div className="grid gap-6 lg:grid-cols-12">
                   <form
                     onSubmit={handleCreateCareer}
@@ -964,6 +973,108 @@ export function AdminDashboard({ navigate }) {
                       ))}
                     </ul>
                   </div>
+                </div>
+
+                {/* Central Career-to-Skill Mappings */}
+                <div className="grid gap-6 lg:grid-cols-12">
+                  <form
+                    onSubmit={handleLinkCareerSkill}
+                    className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-6 space-y-3 h-fit"
+                  >
+                    <h2 className="font-display text-base font-bold text-navy-900">
+                      Map Existing Skill to Career
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Careers reference standardized skills from the central skill catalog to prevent duplicates.
+                    </p>
+                    <select
+                      value={careerSkillForm.career_id}
+                      onChange={(e) => setCareerSkillForm({ ...careerSkillForm, career_id: e.target.value })}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+                      required
+                    >
+                      <option value="">Select Career</option>
+                      {careers.map((c) => (
+                        <option key={c.id} value={c.id}>{c.title}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={careerSkillForm.skill_id}
+                      onChange={(e) => setCareerSkillForm({ ...careerSkillForm, skill_id: e.target.value })}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+                      required
+                    >
+                      <option value="">Select Central Skill</option>
+                      {skills.map((sk) => (
+                        <option key={sk.id} value={sk.id}>
+                          {sk.name}{sk.category ? ` (${sk.category})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">Importance (1-5)</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={5}
+                          value={careerSkillForm.importance}
+                          onChange={(e) => setCareerSkillForm({ ...careerSkillForm, importance: e.target.value })}
+                          className="w-full rounded-xl border border-slate-200 px-3 py-1.5"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">Required Level (1-5)</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={5}
+                          value={careerSkillForm.required_level}
+                          onChange={(e) => setCareerSkillForm({ ...careerSkillForm, required_level: e.target.value })}
+                          className="w-full rounded-xl border border-slate-200 px-3 py-1.5"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-royal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-royal-700"
+                    >
+                      <Plus className="h-4 w-4" /> Link Skill to Career
+                    </button>
+                  </form>
+
+                  <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-6 space-y-3">
+                    <h2 className="font-display text-base font-bold text-navy-900">
+                      Career-Skill Mappings ({careerSkills.length})
+                    </h2>
+                    {careerSkills.length === 0 ? (
+                      <p className="text-xs text-slate-500">No career-skill links configured yet.</p>
+                    ) : (
+                      <ul className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                        {careerSkills.map((cs) => (
+                          <li key={cs.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs">
+                            <div>
+                              <span className="font-bold text-navy-900">{cs.career_title}</span>{" "}
+                              <span className="text-slate-400">{"->"}</span>{" "}
+                              <span className="font-semibold text-royal-700">{cs.skill_name}</span>
+                              <p className="text-[11px] text-slate-500">
+                                Importance: {cs.importance}/5 · Target Level: {cs.required_level}/5
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCareerSkill(cs.id)}
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              aria-label="Remove mapping"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
                 </div>
               )}
 
@@ -1055,33 +1166,45 @@ export function AdminDashboard({ navigate }) {
 
               {activeTab === "assessments" && (
                 <div className="space-y-6">
-                  <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setAssessmentSubTab("written")}
-                      className={`rounded-lg px-4 py-2 font-semibold ${
-                        assessmentSubTab === "written"
-                          ? "bg-navy-900 text-white"
-                          : "text-slate-600 hover:text-navy-900"
-                      }`}
-                    >
-                      Written Assessments
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAssessmentSubTab("coding")}
-                      className={`rounded-lg px-4 py-2 font-semibold ${
-                        assessmentSubTab === "coding"
-                          ? "bg-navy-900 text-white"
-                          : "text-slate-600 hover:text-navy-900"
-                      }`}
-                    >
-                      Coding IDE Questions &amp; Test Cases
-                    </button>
+                  <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-white p-1 text-xs">
+                    {[
+                      { id: "written", label: "Practical Assessments" },
+                      { id: "practical_bank", label: "Practical Bank & AI Review" },
+                      { id: "coding", label: "Coding Assessments" },
+                      { id: "quiz_bank", label: "Daily Quiz Bank" },
+                      { id: "results", label: "Results & Review" },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setAssessmentSubTab(tab.id)}
+                        className={`rounded-lg px-4 py-2 font-semibold ${
+                          assessmentSubTab === tab.id
+                            ? "bg-navy-900 text-white"
+                            : "text-slate-600 hover:text-navy-900"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
                   </div>
 
-                  {assessmentSubTab === "coding" ? (
+                  {assessmentSubTab === "practical_bank" ? (
+                    <AdminPracticalBankPanel
+                      canWrite={can("assessments:write")}
+                      onNotify={showNotice}
+                      onError={setError}
+                    />
+                  ) : assessmentSubTab === "coding" ? (
                     <AdminCodingPanel onNotify={showNotice} onError={setError} />
+                  ) : assessmentSubTab === "quiz_bank" ? (
+                    <AdminQuizBankPanel
+                      canWrite={can("assessments:write")}
+                      onNotify={showNotice}
+                      onError={setError}
+                    />
+                  ) : assessmentSubTab === "results" ? (
+                    <AdminAssessmentResultsPanel onError={setError} />
                   ) : (
                     <div className="grid gap-6 lg:grid-cols-12">
                   <div className="lg:col-span-5 space-y-6">
@@ -1261,21 +1384,13 @@ export function AdminDashboard({ navigate }) {
                 <AdminCatalogsPanel
                   canContentRead={can("content:read")}
                   canContentWrite={can("content:write")}
-                  canAssessmentsRead={can("assessments:read")}
-                  canAssessmentsWrite={can("assessments:write")}
                   onNotify={showNotice}
                   onError={setError}
                 />
               )}
 
               {activeTab === "reports" && (
-                <AdminOverviewPanel
-                  stats={stats}
-                  analytics={analytics}
-                  students={students}
-                  canViewStudents={false}
-                  onNavigateTab={setActiveTab}
-                />
+                <AdminReportsPanel onNotify={showNotice} onError={setError} />
               )}
 
               {activeTab === "monitoring" && <AdminAiHealthPanel onError={setError} />}
@@ -1291,7 +1406,8 @@ export function AdminDashboard({ navigate }) {
                   onError={setError}
                 />
               )}
-            </>
+              </Suspense>
+            </ErrorBoundary>
           )}
         </main>
       </div>
