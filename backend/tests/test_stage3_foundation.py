@@ -88,6 +88,27 @@ def test_cors_headers_for_allowed_origin(client):
     assert res.status_code == 200
     assert res.headers.get("access-control-allow-origin") == "http://localhost:5173"
 
+    # Dev loopback ports (e.g., 5174 or 127.0.0.1:5173) must also receive CORS headers
+    res_alt = client.options(
+        "/api/skills/develop",
+        headers={
+            "Origin": "http://127.0.0.1:5174",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert res_alt.status_code == 200
+    assert res_alt.headers.get("access-control-allow-origin") == "http://127.0.0.1:5174"
+
+
+def test_agent_runtime_limits_allow_extended_reasoning():
+    from app.core.config import settings
+
+    assert settings.AGENT_MAX_ITERATIONS >= 20
+    assert settings.AGENT_MAX_TOOL_CALLS >= 50
+    assert settings.AGENT_EXECUTION_TIMEOUT_SECONDS >= 120.0
+    assert settings.AGENT_REQUEST_TIMEOUT_SECONDS >= 45.0
+    assert settings.AGENT_MAX_OUTPUT_TOKENS >= 4096
+
 
 def test_all_expected_tables_and_timestamps_exist():
     inspector = inspect(engine)
@@ -144,6 +165,7 @@ def test_all_expected_tables_and_timestamps_exist():
         "student_settings",
         "support_tickets",
         "admin_audit_logs",
+        "agent_pending_approvals",
     }
     assert expected.issubset(tables)
     assert set(Base.metadata.tables.keys()) == expected

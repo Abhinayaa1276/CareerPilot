@@ -267,6 +267,8 @@ export function MultiAgentOrchestratorPanel({
   const [running, setRunning] = useState(false);
   const [response, setResponse] = useState(null);
   const [statusInfo, setStatusInfo] = useState(null);
+  const [confirmingDecision, setConfirmingDecision] = useState("");
+  const [approvalNotice, setApprovalNotice] = useState("");
 
   const loadStatus = async () => {
     try {
@@ -285,6 +287,7 @@ export function MultiAgentOrchestratorPanel({
     event.preventDefault();
     if (!query.trim() || running) return;
     setRunning(true);
+    setApprovalNotice("");
     onError("");
     try {
       const res = await module2Api.orchestrate({
@@ -299,6 +302,39 @@ export function MultiAgentOrchestratorPanel({
       onError(err.message || "Orchestration request failed.");
     } finally {
       setRunning(false);
+    }
+  };
+
+  const handleOrchestratorApproval = async (decision) => {
+    const token = response?.pending_approval?.approval_token;
+    if (!token || confirmingDecision) return;
+    setConfirmingDecision(decision);
+    onError("");
+    try {
+      const outcome = await module2Api.confirmAgentApproval({
+        approval_token: token,
+        decision,
+      });
+      setResponse((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: outcome.approval_status === "completed" ? "completed" : "cancelled",
+              pending_approval: null,
+            }
+          : prev
+      );
+      setApprovalNotice(
+        outcome.approval_status === "completed"
+          ? "Approved action completed and profile updated."
+          : "Pending action cancelled; saved records were preserved."
+      );
+      await loadStatus();
+      await onWorkspaceRefresh?.();
+    } catch (err) {
+      onError(err.message || "Failed to process approval confirmation.");
+    } finally {
+      setConfirmingDecision("");
     }
   };
 
@@ -367,6 +403,11 @@ export function MultiAgentOrchestratorPanel({
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-royal-700">
               <Bot className="h-4 w-4" />
               Intent: {response.intent}
+              {response.status && (
+                <span className="ml-2 rounded-full bg-white border border-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                  {response.status}
+                </span>
+              )}
             </span>
             <div className="flex flex-wrap gap-1.5">
               {response.selected_agents.map((a) => (
@@ -381,6 +422,41 @@ export function MultiAgentOrchestratorPanel({
           </div>
 
           <p className="text-sm leading-relaxed text-navy-900">{response.guidance_summary}</p>
+
+          {response.pending_approval?.approval_token && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 space-y-2">
+              <p className="text-xs font-bold text-amber-900">
+                Confirmation Required ({response.pending_approval.action_name})
+              </p>
+              <p className="text-xs text-amber-800">
+                {response.pending_approval.proposed_summary || "Approve this CareerPilot action before applying changes."}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={Boolean(confirmingDecision)}
+                  onClick={() => handleOrchestratorApproval("approve")}
+                  className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+                >
+                  {confirmingDecision === "approve" ? "Confirming..." : "Confirm Change"}
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(confirmingDecision)}
+                  onClick={() => handleOrchestratorApproval("reject")}
+                  className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {approvalNotice && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+              {approvalNotice}
+            </div>
+          )}
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="rounded-xl bg-white border border-slate-200 p-3.5">

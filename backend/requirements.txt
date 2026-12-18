@@ -11,6 +11,8 @@ email-validator
 alembic
 aiosmtplib
 langgraph
+langgraph-checkpoint-sqlite
 langchain
 langchain-openai
+google-genai
 pytest

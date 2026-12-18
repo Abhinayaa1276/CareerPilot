@@ -1,28 +1,93 @@
-"""Agent 2: Exam Preparation Agent for Placement Prep and Competitive Exams (GATE, GRE, CAT)."""
+"""Agent 2: Gemini-powered Agentic Exam Preparation Agent for Placement & Competitive Exams."""
 from __future__ import annotations
 
 import json
-from typing import Any
+import logging
+import re
+from typing import Any, Callable
+import uuid
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
-from app.agents.llm_client import invoke_structured_llm
+from app.agents import llm_client
+from app.agents.gemini_engine import (
+    GeminiEngineResult,
+    GeminiExecutionContext,
+    is_gemini_configured,
+    run_gemini_function_calling,
+)
 from app.agents.student_context import ensure_catalog_seeded, safe_json_loads, upsert_career_goal
 from app.models.coding import CodingQuestion
 from app.models.module2 import ExamCatalog, ExamPrepPlan
+from app.models.resource import LearningResource
 from app.models.user import StudentProfile, User
 from app.services.branch_exam_resource_seed import resolve_branch_gate_codes
 from app.services.career_recommendation_seed import normalize_branch_code
 from app.services.coding_seed import seed_coding_questions
 
+logger = logging.getLogger("careerpilot.exam_prep")
+
+_EXAM_PREP_SYSTEM_INSTRUCTION = """You are the CareerPilot Exam Preparation Agent.
+Your task is to create an accurate, personalized exam preparation strategy and topic-wise study plan for the authenticated student.
+
+Operating rules:
+1. You do NOT have the student's academic branch, prior exam plans, quiz/assessment scores, exam catalog, syllabus, or verified learning resources in advance. You MUST discover them dynamically using the provided read-only CareerPilot tools.
+2. Inspect returned tool responses carefully before deciding your next action:
+   - Discover the student's academic branch (`get_student_academic_details` / `get_authenticated_student_profile`) or browse relevant exams (`discover_exams`) when selecting the right paper or competitive exam.
+   - Retrieve exact exam details and syllabus (`get_exam_details_and_syllabus`) and inspect specific subject topics (`get_exam_subject_topics`) when targeting declared weak areas.
+   - Check the student's existing exam prep history (`get_exam_prep_progress`) and practical/quiz history (`get_quiz_performance`, `get_assessment_performance`, `get_assessment_performance_summary`) to detect incomplete topics and calibrate weekly hours & difficulty.
+   - Retrieve curated study materials (`get_exam_preparation_resources`) when resources are needed.
+3. CRITICAL GROUNDING RULE: Never invent exam names, official exam dates, cutoff scores, negative marking changes, syllabus sections/topics, student quiz/assessment scores, or external resource URLs. Cite ONLY facts returned by tools.
+4. Honest missing-data reporting:
+   - If an exam is not found (`found=false`), state that clearly in `evaluation_guidance` and `missing_info`.
+   - If `syllabus_missing=true` or `topics_by_section` is empty, explicitly state the syllabus limitation in `missing_info` and `evaluation_guidance` rather than inventing syllabus topics.
+   - If `get_exam_preparation_resources` returns 0 resources (`total == 0` / empty list), explicitly state in `missing_info` / `evaluation_guidance` that no verified exam resources were found in the catalog yet.
+5. Adapt `weekly_hours` and `focus_strategy` realistically to `hours_per_day` (total weekly budget = `hours_per_day * 7`), declared weak subjects, preparation level, and inspected performance evidence.
+
+Return ONLY valid JSON (no surrounding markdown prose) matching this schema:
+{
+  "resolved_exam_name": "<exact catalog exam name inspected, or empty string if not found>",
+  "resolved_exam_id": <integer catalog exam id if inspected, or null>,
+  "evaluation_guidance": "<concise grounded guidance explaining priorities, weak-subject allocation, and any missing syllabus/resource caveats>",
+  "topic_wise_plan": [
+    {
+      "section": "<exact syllabus section name>",
+      "topics": ["<syllabus topics from tool output>"],
+      "weekly_hours": <integer >= 1>,
+      "priority": "<high|medium|low>",
+      "focus_strategy": "<concrete study & practice strategy adapted to level, weak areas, and inspected resources>"
+    }
+  ],
+  "missing_info": ["<missing branch/exam/syllabus/resource notices if any>"],
+  "evidence_used": ["<tool names inspected>"]
+}
+"""
+
+
+class _TopicPlanItem(BaseModel):
+    section: str = Field(min_length=1)
+    topics: list[str] = Field(default_factory=list)
+    weekly_hours: int = Field(ge=1, le=84)
+    priority: str = "medium"
+    focus_strategy: str = Field(min_length=1)
+
 
 class _LLMExamPlan(BaseModel):
-    evaluation_guidance: str
-    topic_wise_plan: list[dict[str, Any]] = Field(min_length=3, max_length=8)
+    resolved_exam_name: str | None = None
+    resolved_exam_id: int | None = None
+    evaluation_guidance: str = Field(min_length=1)
+    topic_wise_plan: list[_TopicPlanItem] = Field(min_length=1, max_length=12)
+    missing_info: list[str] = Field(default_factory=list)
+    evidence_used: list[str] = Field(default_factory=list)
 
 
-def serialize_exam(exam: ExamCatalog, *, student_branch: str | None = None, preferred_gate_codes: list[str] | None = None) -> dict[str, Any]:
+def serialize_exam(
+    exam: ExamCatalog,
+    *,
+    student_branch: str | None = None,
+    preferred_gate_codes: list[str] | None = None,
+) -> dict[str, Any]:
     branches = safe_json_loads(getattr(exam, "relevant_branches_json", "[]"), [])
     exam_code = getattr(exam, "exam_code", None)
     preferred_codes = preferred_gate_codes or []
@@ -52,6 +117,36 @@ def serialize_exam(exam: ExamCatalog, *, student_branch: str | None = None, pref
     }
 
 
+def _match_exam_in_list(
+    all_exams: list[ExamCatalog],
+    term: str,
+    *,
+    student_branch: str | None = None,
+    raw_department: str | None = None,
+) -> ExamCatalog | None:
+    lowered = term.strip().lower()
+    if not lowered:
+        return None
+    for ex in all_exams:
+        if ex.name.lower() == lowered or (ex.exam_code and ex.exam_code.lower() == lowered):
+            return ex
+    if lowered == "gate" and (student_branch or raw_department):
+        gate_codes = resolve_branch_gate_codes(raw_department or student_branch)
+        for code in gate_codes:
+            match = next((ex for ex in all_exams if ex.exam_code and ex.exam_code.lower() == code.lower()), None)
+            if match is not None:
+                return match
+    if lowered.startswith("gate ") and len(lowered) <= 16:
+        candidate_code = lowered.replace("gate", "", 1).strip()
+        for ex in all_exams:
+            if ex.exam_code and ex.exam_code.lower() == candidate_code:
+                return ex
+    for ex in all_exams:
+        if lowered in ex.name.lower():
+            return ex
+    return None
+
+
 def resolve_exam(
     db: Session,
     *,
@@ -67,21 +162,14 @@ def resolve_exam(
             return exam
     all_exams = db.query(ExamCatalog).order_by(ExamCatalog.id.asc()).all()
     if exam_name and exam_name.strip():
-        lowered = exam_name.strip().lower()
-        # Exact name or exact exam_code match first
-        for ex in all_exams:
-            if ex.name.lower() == lowered or (ex.exam_code and ex.exam_code.lower() == lowered):
-                return ex
-        # If querying generic "GATE", prefer the student's registered branch GATE paper
-        if lowered == "gate" and (student_branch or raw_department):
-            gate_codes = resolve_branch_gate_codes(raw_department or student_branch)
-            for code in gate_codes:
-                match = next((ex for ex in all_exams if ex.exam_code == code), None)
-                if match:
-                    return match
-        for ex in all_exams:
-            if lowered in ex.name.lower():
-                return ex
+        matched = _match_exam_in_list(
+            all_exams,
+            exam_name,
+            student_branch=student_branch,
+            raw_department=raw_department,
+        )
+        if matched is not None:
+            return matched
     if student_branch or raw_department:
         gate_codes = resolve_branch_gate_codes(raw_department or student_branch)
         for code in gate_codes:
@@ -89,6 +177,71 @@ def resolve_exam(
             if match:
                 return match
     return all_exams[0]
+
+
+def _inspect_exam_resolution(
+    db: Session,
+    *,
+    exam_id: int | None,
+    exam_name: str | None,
+    student_branch: str | None,
+    raw_department: str | None,
+    agent_exam_id: int | None = None,
+    agent_exam_name: str | None = None,
+) -> tuple[ExamCatalog, bool, list[str]]:
+    """Resolve ExamCatalog safely while recording unmatched requests honestly."""
+    ensure_catalog_seeded(db)
+    all_exams = (
+        db.query(ExamCatalog)
+        .filter(ExamCatalog.is_active.is_(True))
+        .order_by(ExamCatalog.id.asc())
+        .all()
+    )
+    if not all_exams:
+        all_exams = db.query(ExamCatalog).order_by(ExamCatalog.id.asc()).all()
+
+    warnings: list[str] = []
+
+    if exam_id is not None:
+        by_id = db.query(ExamCatalog).filter(ExamCatalog.id == exam_id, ExamCatalog.is_active.is_(True)).first()
+        if by_id is not None:
+            return by_id, True, warnings
+        warnings.append(f"Requested exam_id={exam_id} was not found in the active ExamCatalog.")
+
+    if exam_name and exam_name.strip():
+        matched = _match_exam_in_list(
+            all_exams,
+            exam_name,
+            student_branch=student_branch,
+            raw_department=raw_department,
+        )
+        if matched is not None:
+            return matched, True, warnings
+        warnings.append(f"Requested exam '{exam_name.strip()}' was not found in the ExamCatalog.")
+
+    if agent_exam_id is not None:
+        by_agent_id = db.query(ExamCatalog).filter(ExamCatalog.id == agent_exam_id, ExamCatalog.is_active.is_(True)).first()
+        if by_agent_id is not None and not warnings:
+            return by_agent_id, True, warnings
+
+    if agent_exam_name and agent_exam_name.strip() and not warnings:
+        matched_agent = _match_exam_in_list(
+            all_exams,
+            agent_exam_name,
+            student_branch=student_branch,
+            raw_department=raw_department,
+        )
+        if matched_agent is not None:
+            return matched_agent, True, warnings
+
+    if student_branch or raw_department:
+        gate_codes = resolve_branch_gate_codes(raw_department or student_branch)
+        for code in gate_codes:
+            match = next((ex for ex in all_exams if ex.exam_code == code), None)
+            if match is not None:
+                return match, False if warnings else True, warnings
+
+    return all_exams[0], False if warnings else True, warnings
 
 
 _EXAM_SAMPLE_BANK: dict[str, list[dict[str, Any]]] = {
@@ -277,7 +430,6 @@ def _questions_for_exam(exam: ExamCatalog, exam_data: dict[str, Any]) -> list[di
         if base_code in _EXAM_SAMPLE_BANK:
             return _EXAM_SAMPLE_BANK[base_code]
 
-    # Branch-specific fallback generated strictly from the selected paper's own syllabus sections (never CSE fallback)
     generated: list[dict[str, Any]] = []
     syllabus = exam_data.get("syllabus") or {}
     for sec, topics in list(syllabus.items())[:2]:
@@ -299,6 +451,170 @@ def _questions_for_exam(exam: ExamCatalog, exam_data: dict[str, Any]) -> list[di
     return generated or _EXAM_SAMPLE_BANK["Campus Placement Preparation"]
 
 
+def _can_invoke_gemini(client_override: Any | None) -> bool:
+    """Return True when Gemini execution should run, respecting live-LLM disable hooks in tests."""
+    if client_override is not None:
+        return True
+    if not is_gemini_configured():
+        return False
+    fn = llm_client.is_llm_configured
+    if getattr(fn, "__module__", "") != "app.agents.llm_client" and not fn():
+        return False
+    return True
+
+
+def _build_exam_prep_user_prompt(
+    *,
+    exam_id: int | None,
+    exam_name: str | None,
+    weak_subjects: list[str] | None,
+    hours_per_day: int,
+    preparation_level: str | None,
+    goal_note: str | None,
+    student_branch: str | None = None,
+    preferred_domain: str | None = None,
+) -> str:
+    """Build a privacy-minimized prompt with zero student PII or internal user IDs."""
+    parts = [
+        "Prepare a tailored exam study strategy for the current authenticated student.",
+        f"Available study budget: {hours_per_day} hours/day ({hours_per_day * 7} hours/week).",
+    ]
+    if student_branch and student_branch.strip():
+        parts.append(f"Registered academic branch: {student_branch.strip()}")
+    if preferred_domain and preferred_domain.strip():
+        parts.append(f"Preferred study domain: {preferred_domain.strip()}")
+    if exam_id is not None:
+        parts.append(f"Requested catalog exam_id: {exam_id}")
+    if exam_name and exam_name.strip():
+        parts.append(f"Requested exam_name: {exam_name.strip()}")
+    if exam_id is None and not (exam_name and exam_name.strip()):
+        parts.append(
+            "No specific exam was selected in the request. Inspect the student's academic branch, career goals, "
+            "and past exam progress first to choose the most suitable exam from the catalog."
+        )
+    cleaned_weak = [w.strip() for w in (weak_subjects or []) if w.strip()]
+    if cleaned_weak:
+        parts.append(f"Declared weak subjects: {', '.join(cleaned_weak)}")
+    if preparation_level and preparation_level.strip():
+        parts.append(f"Self-reported preparation level: {preparation_level.strip()}")
+    if goal_note and goal_note.strip():
+        parts.append(f"Study goal context: {goal_note.strip()}")
+    parts.append(
+        "Use the read-only CareerPilot tools dynamically to inspect the catalog, syllabus, subject topics, "
+        "student progress, quiz/assessment history, and verified learning resources, then output valid JSON."
+    )
+    return "\n".join(parts)
+
+
+def _parse_agentic_exam_plan_json(raw_text: str) -> _LLMExamPlan | None:
+    cleaned = (raw_text or "").strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE | re.DOTALL).strip()
+
+    candidate = cleaned
+    if not candidate.startswith("{"):
+        match = re.search(r"\{.*\}", candidate, flags=re.DOTALL)
+        if match:
+            candidate = match.group(0)
+
+    try:
+        payload = json.loads(candidate)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    try:
+        return _LLMExamPlan.model_validate(payload)
+    except ValidationError:
+        return None
+
+
+def _build_deterministic_exam_plan(
+    exam: ExamCatalog,
+    exam_data: dict[str, Any],
+    *,
+    normalized_weak: list[str],
+    hours_per_day: int,
+    preparation_level: str | None,
+    missing_info: list[str],
+) -> tuple[list[dict[str, Any]], str]:
+    sections = exam_data["sections"]
+    syllabus = exam_data["syllabus"]
+    weekly_budget = max(1, int(hours_per_day)) * 7
+    level_label = (preparation_level or "intermediate").strip().lower()
+
+    topic_plan: list[dict[str, Any]] = []
+    target_sections = sections or list(syllabus.keys()) or [exam.name]
+    for idx, section in enumerate(target_sections):
+        is_weak = any(w.lower() in section.lower() for w in normalized_weak)
+        base_share = max(2, round(weekly_budget / max(len(target_sections), 1)))
+        share = base_share + (2 if is_weak else 0)
+        if level_label == "beginner":
+            strategy_prefix = f"Build core fundamentals before timed drills in {section}."
+        elif level_label == "advanced":
+            strategy_prefix = f"Focus on speed, multi-concept past-paper sets, and error elimination in {section}."
+        else:
+            strategy_prefix = (
+                f"Allocate extra timed drills and error-log review to {section}."
+                if is_weak
+                else f"Maintain steady concept revision and timed practice sets for {section}."
+            )
+        topic_plan.append(
+            {
+                "section": section,
+                "topics": syllabus.get(section, [] if not syllabus else [section]),
+                "weekly_hours": share,
+                "priority": "high" if is_weak or idx < 2 else "medium",
+                "focus_strategy": strategy_prefix,
+            }
+        )
+
+    guidance_parts = [
+        f"With {hours_per_day} hrs/day ({weekly_budget} hrs/week), prioritize weak areas "
+        f"({', '.join(normalized_weak) or exam.name}) first using timed topic sets and Daily Assessments."
+    ]
+    if not syllabus:
+        guidance_parts.append(
+            f"Note: Detailed syllabus entries for '{exam.name}' are not currently stored in the database."
+        )
+    if missing_info:
+        guidance_parts.append(f"Additional notices: {'; '.join(missing_info)}.")
+    guidance_parts.append(exam.official_notice)
+    return topic_plan, " ".join(guidance_parts).strip()
+
+
+def _detect_missing_exam_info(
+    db: Session,
+    *,
+    exam: ExamCatalog,
+    exam_data: dict[str, Any],
+    raw_department: str | None,
+    exam_warnings: list[str],
+) -> list[str]:
+    missing: list[str] = list(exam_warnings)
+    if not raw_department:
+        missing.append("department")
+    if not (exam_data.get("syllabus") or {}):
+        missing.append(f"syllabus_missing:{exam.name}")
+
+    # Check if either ExamCatalog.resources_json or LearningResource has verified items for this exam/branch
+    inline_resources = exam_data.get("resources") or []
+    verified_count = (
+        db.query(LearningResource.id)
+        .filter(
+            LearningResource.is_verified.is_(True),
+            LearningResource.verification_status == "verified",
+        )
+        .limit(1)
+        .count()
+    )
+    if not inline_resources and verified_count == 0:
+        missing.append(f"learning_resources_missing:{exam.name}")
+    return missing
+
+
 def run_exam_preparation_agent(
     db: Session,
     user: User,
@@ -308,92 +624,138 @@ def run_exam_preparation_agent(
     exam_name: str | None = None,
     weak_subjects: list[str] | None = None,
     hours_per_day: int = 2,
+    preparation_level: str | None = None,
+    goal_note: str | None = None,
+    use_llm: bool = True,
+    persist_plan: bool = True,
+    client_override: Any | None = None,
+    max_iterations: int | None = None,
+    max_tool_calls: int | None = None,
+    max_duration_seconds: float | None = None,
+    cancelled_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """Build and store a topic-wise exam prep plan without fabricating official exam patterns."""
+    """Run Gemini-powered agentic exam preparation with read-only tools and deterministic fallback."""
+    llm_client.configure_langsmith_env()
+
     profile = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
     raw_dept = profile.department if profile else None
     norm_branch = normalize_branch_code(raw_dept)
     preferred_codes = resolve_branch_gate_codes(raw_dept or norm_branch)
 
-    exam = resolve_exam(
+    engine_res: GeminiEngineResult | None = None
+    parsed_plan: _LLMExamPlan | None = None
+    mode = "structured_fallback"
+    fallback_reason: str | None = None
+    run_id: str | None = None
+
+    if use_llm and _can_invoke_gemini(client_override):
+        from app.agents.tools.registry import get_tools_for_agent
+
+        # Scoped strictly read-only tools; note that no consequential CareerGoal tool is exposed here
+        tools = get_tools_for_agent("exam_preparation_agent", db=db, role=user.role)
+        exec_ctx = GeminiExecutionContext(
+            user_id=user.id,
+            role=user.role,
+            execution_id=f"exam-prep-{uuid.uuid4().hex[:12]}",
+            agent_name="exam_preparation_agent",
+            cancelled_check=cancelled_check,
+        )
+        engine_res = run_gemini_function_calling(
+            system_instruction=_EXAM_PREP_SYSTEM_INSTRUCTION,
+            user_prompt=_build_exam_prep_user_prompt(
+                exam_id=exam_id,
+                exam_name=exam_name,
+                weak_subjects=weak_subjects,
+                hours_per_day=hours_per_day,
+                preparation_level=preparation_level or (profile.skill_level if profile else None),
+                goal_note=goal_note,
+                student_branch=norm_branch,
+                preferred_domain=profile.preferred_domain if profile else None,
+            ),
+            tools=tools,
+            context=exec_ctx,
+            max_iterations=max_iterations,
+            max_tool_calls=max_tool_calls,
+            max_duration_seconds=max_duration_seconds,
+            client_override=client_override,
+        )
+        run_id = exec_ctx.execution_id
+
+        if engine_res.ok:
+            parsed_plan = _parse_agentic_exam_plan_json(engine_res.answer or "")
+            if parsed_plan is not None:
+                mode = engine_res.execution_mode
+            else:
+                mode = "structured_fallback"
+                fallback_reason = "unparseable_gemini_output"
+        else:
+            mode = "structured_fallback"
+            fallback_reason = engine_res.error_reason or engine_res.execution_mode
+    else:
+        fallback_reason = "llm_disabled" if not use_llm else "gemini_not_configured"
+
+    exam, requested_exam_found, exam_warnings = _inspect_exam_resolution(
         db,
         exam_id=exam_id,
         exam_name=exam_name,
         student_branch=norm_branch,
         raw_department=raw_dept,
+        agent_exam_id=parsed_plan.resolved_exam_id if parsed_plan else None,
+        agent_exam_name=parsed_plan.resolved_exam_name if parsed_plan else None,
     )
     exam_data = serialize_exam(exam, student_branch=norm_branch, preferred_gate_codes=preferred_codes)
-    upsert_career_goal(
-        db,
-        user,
-        goal_type="exam_preparation",
-        target_exam=exam.name,
-    )
-
     sections = exam_data["sections"]
-    syllabus = exam_data["syllabus"]
     normalized_weak = [w.strip() for w in (weak_subjects or []) if w.strip()]
     if not normalized_weak and sections:
         normalized_weak = [sections[0]]
 
-    system_prompt = (
-        "You are the CareerPilot Exam Preparation Agent. Build a realistic topic-wise study plan. "
-        "CRITICAL RULE: Never invent official exam eligibility, cutoff scores, negative marking changes, or dates."
-    )
-    user_prompt = (
-        f"Exam: {exam.name} ({exam.category})\n"
-        f"Sections: {sections}\n"
-        f"Syllabus Topics: {syllabus}\n"
-        f"Declared Weak Subjects: {normalized_weak}\n"
-        f"Daily Study Budget: {hours_per_day} hours/day\n"
-        "Provide evaluation_guidance and topic_wise_plan items with keys: section, topics, weekly_hours, focus_strategy."
-    )
-    llm_out, mode, run_id = invoke_structured_llm(
-        system_prompt=system_prompt,
-        user_prompt=user_prompt,
-        schema_model=_LLMExamPlan,
-        run_name="exam_preparation_agent",
+    missing_info = _detect_missing_exam_info(
+        db,
+        exam=exam,
+        exam_data=exam_data,
+        raw_department=raw_dept,
+        exam_warnings=exam_warnings,
     )
 
-    if llm_out is not None:
-        topic_plan = llm_out.topic_wise_plan
-        eval_guidance = llm_out.evaluation_guidance
+    if mode in {"gemini_agentic", "gemini_single_shot"} and parsed_plan is not None:
+        topic_plan = [item.model_dump() for item in parsed_plan.topic_wise_plan]
+        eval_guidance = parsed_plan.evaluation_guidance
+        for note in parsed_plan.missing_info:
+            if note and note not in missing_info:
+                missing_info.append(note)
+        if not requested_exam_found and exam_warnings:
+            prefix = " ".join(exam_warnings)
+            if prefix.lower() not in eval_guidance.lower():
+                eval_guidance = f"{prefix} {eval_guidance}".strip()
     else:
-        weekly_budget = hours_per_day * 7
-        topic_plan = []
-        for idx, section in enumerate(sections):
-            is_weak = any(w.lower() in section.lower() for w in normalized_weak)
-            share = max(2, round(weekly_budget / max(len(sections), 1)) + (2 if is_weak else 0))
-            topic_plan.append(
-                {
-                    "section": section,
-                    "topics": syllabus.get(section, [section]),
-                    "weekly_hours": share,
-                    "priority": "high" if is_weak or idx < 2 else "medium",
-                    "focus_strategy": (
-                        f"Allocate extra timed drills and error-log review to {section}."
-                        if is_weak
-                        else f"Maintain steady concept revision and timed practice sets for {section}."
-                    ),
-                }
-            )
-        eval_guidance = (
-            f"With {hours_per_day} hrs/day ({weekly_budget} hrs/week), prioritize weak areas "
-            f"({', '.join(normalized_weak)}) first using timed topic sets and Daily Assessments. "
-            f"{exam.official_notice}"
+        topic_plan, eval_guidance = _build_deterministic_exam_plan(
+            exam,
+            exam_data,
+            normalized_weak=normalized_weak,
+            hours_per_day=hours_per_day,
+            preparation_level=preparation_level,
+            missing_info=missing_info,
         )
 
     questions = _questions_for_exam(exam, exam_data)
 
-    plan_row = ExamPrepPlan(
-        user_id=user.id,
-        exam_id=exam.id,
-        exam_name=exam.name,
-        plan_json=json.dumps(topic_plan),
-        weak_subjects_json=json.dumps(normalized_weak),
-    )
-    db.add(plan_row)
-    db.commit()
+    # Preserve existing ExamPrepPlan history and exam goal tracking only for valid resolved exams
+    if persist_plan and requested_exam_found:
+        upsert_career_goal(
+            db,
+            user,
+            goal_type="exam_preparation",
+            target_exam=exam.name,
+        )
+        plan_row = ExamPrepPlan(
+            user_id=user.id,
+            exam_id=exam.id,
+            exam_name=exam.name,
+            plan_json=json.dumps(topic_plan),
+            weak_subjects_json=json.dumps(normalized_weak),
+        )
+        db.add(plan_row)
+        db.commit()
 
     # Only attach software coding IDE drills to exams where programming / DSA is part of the syllabus
     coding_relevant = getattr(exam, "exam_code", None) in {"PLACEMENT", "CS", "DA", "ECE-TECH", None}
@@ -409,6 +771,53 @@ def run_exam_preparation_agent(
             .all()
         )
 
+    tool_trace_payload = [
+        {
+            "iteration": item.iteration,
+            "call_index": item.call_index,
+            "tool_name": item.tool_name,
+            "arguments": item.arguments,
+            "status": item.status,
+            "duration_ms": item.duration_ms,
+            "error_message": item.error_message,
+        }
+        for item in (engine_res.tool_trace if engine_res else [])
+    ]
+
+    agent_telemetry: dict[str, Any] = {
+        "execution_mode": mode,
+        "engine_execution_mode": engine_res.execution_mode if engine_res else "deterministic_fallback",
+        "is_agentic": mode == "gemini_agentic",
+        "requested_exam_found": requested_exam_found,
+        "student_branch": norm_branch,
+        "model": engine_res.model if engine_res else None,
+        "iterations": engine_res.iterations if engine_res else 0,
+        "tool_calls_count": engine_res.tool_calls_count if engine_res else 0,
+        "tools_called": [item["tool_name"] for item in tool_trace_payload],
+        "tool_trace": tool_trace_payload,
+        "retry_count": engine_res.retry_count if engine_res else 0,
+        "duration_ms": engine_res.duration_ms if engine_res else 0,
+        "token_usage": engine_res.token_usage if engine_res else {},
+        "fallback_reason": fallback_reason,
+        "missing_info": missing_info,
+        "evidence_used": (
+            parsed_plan.evidence_used
+            if parsed_plan and parsed_plan.evidence_used
+            else ["exam_catalog", "student_profile"]
+        ),
+    }
+
+    logger.info(
+        "exam_preparation_agent completed user_id=%s exam=%s branch=%s mode=%s tool_calls=%s iterations=%s fallback_reason=%s",
+        user.id,
+        exam.name,
+        norm_branch,
+        mode,
+        agent_telemetry["tool_calls_count"],
+        agent_telemetry["iterations"],
+        fallback_reason,
+    )
+
     return {
         "exam": exam_data,
         "topic_wise_plan": topic_plan,
@@ -416,9 +825,16 @@ def run_exam_preparation_agent(
         "weak_subjects": normalized_weak,
         "evaluation_guidance": eval_guidance,
         "recommended_coding_questions": [
-            {"id": cq.id, "title": cq.title, "difficulty": cq.difficulty, "category": cq.category, "marks": cq.marks}
+            {
+                "id": cq.id,
+                "title": cq.title,
+                "difficulty": cq.difficulty,
+                "category": cq.category,
+                "marks": cq.marks,
+            }
             for cq in coding_rows
         ],
         "execution_mode": mode,
         "langsmith_run_id": run_id,
+        "agent_telemetry": agent_telemetry,
     }

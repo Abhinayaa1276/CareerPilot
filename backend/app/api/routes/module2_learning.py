@@ -82,6 +82,8 @@ def generate_roadmap(
         target=data.target,
         start_date=data.start_date,
         duration_weeks=data.duration_weeks,
+        hours_per_week=data.hours_per_week,
+        force_new=data.force_new,
     )
     _record_log(
         db,

@@ -1,14 +1,23 @@
-"""Agent 8: Progress Tracking Agent computing real SQLite metrics and grounded recommendations."""
+"""Agent 8: Gemini-powered Agentic Progress Tracking Agent grounded in real SQLite metrics."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
-from typing import Any
+import logging
+import re
+from typing import Any, Callable
+import uuid
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
-from app.agents.llm_client import invoke_structured_llm
+from app.agents import llm_client
+from app.agents.gemini_engine import (
+    GeminiEngineResult,
+    GeminiExecutionContext,
+    is_gemini_configured,
+    run_gemini_function_calling,
+)
 from app.agents.student_context import safe_json_loads
 from app.models.assessment import AssessmentAnswer, AssessmentAttempt, AssessmentQuestion
 from app.models.coding import CodingAssessmentAttempt
@@ -23,12 +32,81 @@ from app.models.module2 import (
 from app.models.progress import Progress
 from app.models.skill import StudentSkill
 from app.models.skill_gap import SkillGap
-from app.models.user import User
+from app.models.user import StudentProfile, User
+from app.services.career_recommendation_seed import normalize_branch_code
+
+logger = logging.getLogger("careerpilot.progress_tracking")
 
 
 class _LLMProgressAdvice(BaseModel):
-    recommendation_summary: str
-    recommendations: list[str] = Field(min_length=2, max_length=5)
+    recommendation_summary: str = Field(min_length=5, max_length=600)
+    recommendations: list[str] = Field(min_length=2, max_length=6)
+    strengths: list[str] = Field(default_factory=list, max_length=6)
+    improvement_areas: list[str] = Field(default_factory=list, max_length=6)
+    missing_data_notes: list[str] = Field(default_factory=list, max_length=6)
+    evidence_used: list[str] = Field(default_factory=list, max_length=12)
+
+
+_PROGRESS_SYSTEM_INSTRUCTION = """You are the CareerPilot Progress Tracking Agent.
+Your responsibility is to dynamically inspect the authenticated student's progress across skills, gaps, roadmaps, skill-development modules, practical assessments, daily quizzes, and career goals, then provide honest, motivating, data-grounded insights and next actions.
+
+Operating rules:
+1. Dynamically inspect the student's context and records (`get_skill_learning_context`, `get_student_progress`, `get_roadmap_progress`, `get_stored_skill_gaps`, `get_quiz_performance`, `get_assessment_performance_summary`, `get_skill_development_history`) before summarizing.
+2. NEVER invent scores, percentages, completed milestones, or quiz trends.
+3. Explicitly distinguish missing records (e.g., 0 assessments taken or no roadmap generated) from poor performance or 0% completion.
+4. Highlight delayed milestones (`due_date` past without completion), weak topics, improvement/decline trends, and alignment against the student's career objective.
+
+Return ONLY valid JSON:
+{
+  "recommendation_summary": "<1-3 concise sentences grounded strictly in inspected DB metrics>",
+  "recommendations": ["<2 to 5 actionable next steps>"],
+  "strengths": ["<observed strong skills or topics>"],
+  "improvement_areas": ["<observed weak topics, delayed tasks, or skill gaps>"],
+  "missing_data_notes": ["<any unrecorded categories>"],
+  "evidence_used": ["<tools inspected>"]
+}
+"""
+
+
+def _can_invoke_gemini(client_override: Any | None) -> bool:
+    if client_override is not None:
+        return True
+    if not is_gemini_configured():
+        return False
+    fn = llm_client.is_llm_configured
+    if getattr(fn, "__module__", "") != "app.agents.llm_client" and not fn():
+        return False
+    return True
+
+
+def _parse_agentic_progress_json(raw_text: str) -> _LLMProgressAdvice | None:
+    cleaned = (raw_text or "").strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE | re.DOTALL).strip()
+    if not cleaned.startswith("{"):
+        m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if m:
+            cleaned = m.group(0)
+    try:
+        data = json.loads(cleaned)
+        return _LLMProgressAdvice.model_validate(data) if isinstance(data, dict) else None
+    except (ValueError, ValidationError):
+        return None
+
+
+def _compute_score_trend(scores_newest_first: list[float]) -> str:
+    if len(scores_newest_first) < 2:
+        return "insufficient_history"
+    latest = scores_newest_first[0]
+    earlier_avg = sum(scores_newest_first[1:]) / len(scores_newest_first[1:])
+    delta = latest - earlier_avg
+    if delta >= 5.0:
+        return "improving"
+    if delta <= -5.0:
+        return "declining"
+    return "steady"
 
 
 def run_progress_tracking_agent(
@@ -37,14 +115,26 @@ def run_progress_tracking_agent(
     student_ctx: dict[str, Any],
     *,
     use_llm: bool = True,
+    client_override: Any | None = None,
+    max_iterations: int | None = None,
+    max_tool_calls: int | None = None,
+    max_duration_seconds: float | None = None,
+    cancelled_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """Compute real preparation analytics from SQLite records and persist StudentProgress."""
+    """Compute real preparation analytics from SQLite records and interpret via Gemini."""
+    llm_client.configure_langsmith_env()
+
     student_skills = db.query(StudentSkill).filter(StudentSkill.user_id == user.id).all()
     learned_count = sum(1 for s in student_skills if s.proficiency >= 3)
     gap_rows = db.query(SkillGap).filter(SkillGap.user_id == user.id).all()
     remaining_count = sum(1 for g in gap_rows if g.gap_score > 0)
     dev_modules = db.query(SkillDevelopmentModule).filter(SkillDevelopmentModule.user_id == user.id).all()
     dev_completed = sum(1 for m in dev_modules if m.completed)
+    dev_incomplete = [
+        {"id": m.id, "skill_name": m.skill_name, "topic_title": m.topic_title}
+        for m in dev_modules
+        if not m.completed
+    ]
 
     assessment_rows = (
         db.query(AssessmentResult)
@@ -78,7 +168,6 @@ def run_progress_tracking_agent(
         else 0.0
     )
 
-    # Separate answer-format analytics (Numerical vs Written) without mixing with Coding or Quiz MCQ accuracy
     answer_rows = (
         db.query(AssessmentAnswer, AssessmentQuestion)
         .join(AssessmentAttempt, AssessmentAttempt.id == AssessmentAnswer.attempt_id)
@@ -210,6 +299,25 @@ def run_progress_tracking_agent(
         round((completed_tasks / len(all_tasks)) * 100, 1) if all_tasks else 0.0
     )
 
+    today = date.today()
+    delayed_milestones = [
+        {
+            "task_id": t.id,
+            "roadmap_id": t.roadmap_id,
+            "title": t.title,
+            "due_date": str(t.due_date),
+            "days_overdue": (today - t.due_date).days,
+            "priority": t.priority,
+        }
+        for t in all_tasks
+        if not t.completed and t.due_date is not None and t.due_date < today
+    ]
+    incomplete_roadmap_tasks = [
+        {"task_id": t.id, "title": t.title, "priority": t.priority}
+        for t in all_tasks
+        if not t.completed
+    ]
+
     week_cutoff = datetime.now(timezone.utc) - timedelta(days=7)
     weekly_manual_logs = (
         db.query(Progress)
@@ -245,8 +353,24 @@ def run_progress_tracking_agent(
         if g.gap_score >= 2 and g.skill and g.skill.name not in weak_topics:
             weak_topics.append(g.skill.name)
 
-    # Deterministic overall weighted progress across active metrics
-    components = [roadmap_completion_percent]
+    missing_data: list[str] = []
+    if not student_skills:
+        missing_data.append("no_recorded_skills")
+    if not roadmaps:
+        missing_data.append("no_roadmaps_created")
+    if assessments_completed == 0 and not submitted_coding:
+        missing_data.append("no_assessments_completed")
+    if quizzes_completed == 0:
+        missing_data.append("no_quizzes_completed")
+    if not dev_modules:
+        missing_data.append("no_skill_dev_modules")
+
+    performance_trends = {
+        "assessment_trend": _compute_score_trend([float(a.percentage) for a in assessment_rows[:8]]),
+        "quiz_trend": _compute_score_trend([float(q.percentage) for q in quiz_rows[:8]]),
+    }
+
+    components = [roadmap_completion_percent] if all_tasks else []
     if assessments_completed:
         components.append(avg_assessment_score)
     if quizzes_completed:
@@ -261,35 +385,67 @@ def run_progress_tracking_agent(
         else student_ctx.get("target_job_role", "your target career")
     )
 
-    if use_llm:
-        llm_out, mode, run_id = invoke_structured_llm(
-            system_prompt=(
-                "You are the CareerPilot Progress Tracking Agent. Generate concise, motivating, "
-                "honest recommendations based ONLY on the supplied metrics—never invent unrecorded scores."
-            ),
-            user_prompt=(
-                f"Target: {target_label}\n"
-                f"Roadmap Completion: {roadmap_completion_percent}% ({completed_tasks}/{len(all_tasks)} tasks)\n"
-                f"Assessments Completed: {assessments_completed} (Avg: {avg_assessment_score}%)\n"
-                f"Quizzes Completed: {quizzes_completed} (Avg: {avg_quiz_score}%)\n"
-                f"Skills Learned: {learned_count} | Remaining Gap Skills: {remaining_count}\n"
-                f"Strong Topics: {strong_topics[:5]} | Weak Topics: {weak_topics[:5]}\n"
-                "Return recommendation_summary (1-2 sentences) and 3 actionable recommendations."
-            ),
-            schema_model=_LLMProgressAdvice,
-            run_name="progress_tracking_agent",
-        )
-    else:
-        llm_out, mode, run_id = None, "structured_fallback", None
+    profile_row = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
+    norm_branch = normalize_branch_code(profile_row.department if profile_row else None)
 
-    if llm_out is not None:
-        summary_text = llm_out.recommendation_summary
-        recommendations = llm_out.recommendations
+    engine_res: GeminiEngineResult | None = None
+    parsed_advice: _LLMProgressAdvice | None = None
+    mode = "structured_fallback"
+    fallback_reason: str | None = None
+    run_id: str | None = None
+
+    if use_llm and _can_invoke_gemini(client_override):
+        from app.agents.tools.registry import get_tools_for_agent
+
+        tools = get_tools_for_agent("progress_tracking_agent", db=db, role=user.role)
+        exec_ctx = GeminiExecutionContext(
+            user_id=user.id,
+            role=user.role,
+            execution_id=f"progress-{uuid.uuid4().hex[:12]}",
+            agent_name="progress_tracking_agent",
+            cancelled_check=cancelled_check,
+        )
+        run_id = exec_ctx.execution_id
+        prompt_lines = [
+            "Analyze the authenticated student's overall learning progress and career readiness.",
+            f"Target career focus: {target_label}",
+        ]
+        if norm_branch:
+            prompt_lines.append(f"Registered branch: {norm_branch}")
+        prompt_lines.append(
+            "Use CareerPilot progress, roadmap, skill-gap, quiz, and assessment tools dynamically before returning JSON."
+        )
+        engine_res = run_gemini_function_calling(
+            system_instruction=_PROGRESS_SYSTEM_INSTRUCTION,
+            user_prompt="\n".join(prompt_lines),
+            tools=tools,
+            context=exec_ctx,
+            max_iterations=max_iterations,
+            max_tool_calls=max_tool_calls,
+            max_duration_seconds=max_duration_seconds,
+            client_override=client_override,
+        )
+        if engine_res.ok:
+            parsed_advice = _parse_agentic_progress_json(engine_res.answer or "")
+            if parsed_advice is not None:
+                mode = engine_res.execution_mode
+            else:
+                fallback_reason = "unparseable_gemini_output"
+        else:
+            fallback_reason = engine_res.error_reason or engine_res.execution_mode
+    else:
+        fallback_reason = "llm_disabled" if not use_llm else "gemini_not_configured"
+
+    if parsed_advice is not None:
+        summary_text = parsed_advice.recommendation_summary
+        recommendations = parsed_advice.recommendations
     else:
         recs: list[str] = []
         if roadmaps:
             summary_text = f"You have completed {roadmap_completion_percent}% of your {target_label} roadmap."
-            if weak_topics:
+            if delayed_milestones:
+                summary_text += f" {len(delayed_milestones)} milestone(s) are past their target due date."
+            elif weak_topics:
                 summary_text += f" Recent data shows {weak_topics[0]} requires additional practice."
         else:
             summary_text = (
@@ -297,6 +453,8 @@ def run_progress_tracking_agent(
                 "to unlock tracked milestone momentum."
             )
 
+        if delayed_milestones:
+            recs.append(f"Catch up on overdue milestone '{delayed_milestones[0]['title']}' ({delayed_milestones[0]['days_overdue']} day(s) overdue).")
         if remaining_count > 0 and weak_topics:
             recs.append(f"Focus next on weak/gap areas: {', '.join(weak_topics[:3])}.")
         if not all_tasks:
@@ -347,6 +505,40 @@ def run_progress_tracking_agent(
             }
         )
 
+    tool_trace_payload = [
+        {
+            "iteration": item.iteration,
+            "call_index": item.call_index,
+            "tool_name": item.tool_name,
+            "arguments": item.arguments,
+            "status": item.status,
+            "duration_ms": item.duration_ms,
+            "error_message": item.error_message,
+        }
+        for item in (engine_res.tool_trace if engine_res else [])
+    ]
+
+    agent_telemetry: dict[str, Any] = {
+        "execution_mode": mode,
+        "engine_execution_mode": engine_res.execution_mode if engine_res else "deterministic_fallback",
+        "is_agentic": mode == "gemini_agentic",
+        "student_branch": norm_branch,
+        "model": engine_res.model if engine_res else None,
+        "iterations": engine_res.iterations if engine_res else 0,
+        "tool_calls_count": engine_res.tool_calls_count if engine_res else 0,
+        "tools_called": [item["tool_name"] for item in tool_trace_payload],
+        "tool_trace": tool_trace_payload,
+        "retry_count": engine_res.retry_count if engine_res else 0,
+        "duration_ms": engine_res.duration_ms if engine_res else 0,
+        "token_usage": engine_res.token_usage if engine_res else {},
+        "fallback_reason": fallback_reason,
+        "evidence_used": (
+            parsed_advice.evidence_used
+            if parsed_advice and parsed_advice.evidence_used
+            else ["student_skills", "assessments", "quizzes", "roadmaps"]
+        ),
+    }
+
     return {
         "summary": {
             "user_id": user.id,
@@ -391,7 +583,17 @@ def run_progress_tracking_agent(
             for q in quiz_rows[:6]
         ],
         "roadmap_progress": roadmap_breakdown,
+        "delayed_milestones": delayed_milestones[:10],
+        "incomplete_activities": {
+            "incomplete_roadmap_tasks": len(incomplete_roadmap_tasks),
+            "incomplete_skill_modules": len(dev_incomplete),
+            "sample_tasks": incomplete_roadmap_tasks[:5],
+            "sample_modules": dev_incomplete[:5],
+        },
+        "performance_trends": performance_trends,
+        "missing_data": missing_data,
         "recommendations": recommendations,
         "execution_mode": mode,
         "langsmith_run_id": run_id,
+        "agent_telemetry": agent_telemetry,
     }

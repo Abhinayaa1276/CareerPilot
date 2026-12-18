@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -54,6 +54,11 @@ class ChatbotChatOut(BaseModel):
     conversation_title: str
     user_message: ChatMessageOut
     assistant_message: ChatMessageOut
+    status: str = "completed"
+    orchestration_id: str | None = None
+    selected_agents: list[str] = Field(default_factory=list)
+    pending_approval: dict[str, Any] | None = None
+    missing_info: list[str] = Field(default_factory=list)
 
 
 class ChatbotRegenerateIn(BaseModel):
@@ -65,6 +70,11 @@ class ChatbotRegenerateOut(BaseModel):
     conversation_id: int
     conversation_title: str
     assistant_message: ChatMessageOut
+    status: str = "completed"
+    orchestration_id: str | None = None
+    selected_agents: list[str] = Field(default_factory=list)
+    pending_approval: dict[str, Any] | None = None
+    missing_info: list[str] = Field(default_factory=list)
 
 
 class ChatbotFeedbackIn(BaseModel):

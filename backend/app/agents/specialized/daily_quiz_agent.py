@@ -3,22 +3,34 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 import json
+import logging
 import random
-from typing import Any
+import re
+from typing import Any, Callable
+import uuid
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
-from app.agents.llm_client import invoke_structured_llm
+from app.agents import llm_client
+from app.agents.gemini_engine import (
+    GeminiEngineResult,
+    GeminiExecutionContext,
+    is_gemini_configured,
+    run_gemini_function_calling,
+)
 from app.agents.student_context import safe_json_loads
 from app.models.module2 import Quiz, QuizAttempt, QuizQuestion
-from app.models.user import User
+from app.models.user import StudentProfile, User
 from app.services.branch_assessment_catalog import (
     COMMON_QUIZ_SUBJECTS,
     resolve_assessment_profile,
     validate_generated_question_item,
 )
 from app.services.branch_question_bank_seed import ensure_branch_question_banks_seeded
+from app.services.career_recommendation_seed import normalize_branch_code
+
+logger = logging.getLogger("careerpilot.daily_quiz")
 
 
 class _LLMQuizItem(BaseModel):
@@ -29,6 +41,36 @@ class _LLMQuizItem(BaseModel):
     options: list[str] = Field(min_length=4, max_length=4)
     correct_answer: str
     explanation: str
+
+
+class _LLMQuizBlueprint(BaseModel):
+    selected_subject: str = Field(min_length=1, max_length=120)
+    selected_topic: str = Field(min_length=1, max_length=160)
+    recommended_difficulty: str = Field(default="medium", max_length=20)
+    selection_rationale: str = Field(min_length=3, max_length=500)
+    supplemental_questions: list[_LLMQuizItem] = Field(default_factory=list, max_length=8)
+    evidence_used: list[str] = Field(default_factory=list, max_length=12)
+
+
+_QUIZ_SYSTEM_INSTRUCTION = """You are the CareerPilot Daily Quiz Agent.
+Your task is to inspect the authenticated student's branch, goals, skills, skill gaps, prior quiz performance, and verified MCQ bank coverage, then calibrate a non-repetitive daily MCQ quiz targeting weak/unpracticed topics.
+
+Operating rules:
+1. Dynamically inspect student context (`get_skill_learning_context`, `get_student_skills`, `identify_skill_gaps`, `get_quiz_performance`, `inspect_quiz_question_bank`, `evaluate_quiz_coverage`) before deciding.
+2. Respect branch vs common category isolation and any explicit subject/topic/difficulty constraints in the request.
+3. Never invent past quiz scores, and never expose hidden answer keys.
+4. Only provide `supplemental_questions` when `evaluate_quiz_coverage` shows fewer fresh bank items than requested.
+
+Return ONLY valid JSON:
+{
+  "selected_subject": "<subject>",
+  "selected_topic": "<focused topic>",
+  "recommended_difficulty": "<easy|medium|hard>",
+  "selection_rationale": "<brief grounded explanation citing weak topics, skills, or bank availability>",
+  "supplemental_questions": [],
+  "evidence_used": ["<tools inspected>"]
+}
+"""
 
 
 class _LLMQuizPayload(BaseModel):
@@ -219,6 +261,34 @@ def serialize_quiz_package(
     }
 
 
+def _can_invoke_gemini_quiz(client_override: Any | None) -> bool:
+    if client_override is not None:
+        return True
+    if not is_gemini_configured():
+        return False
+    fn = llm_client.is_llm_configured
+    if getattr(fn, "__module__", "") != "app.agents.llm_client" and not fn():
+        return False
+    return True
+
+
+def _parse_quiz_blueprint(raw_text: str) -> _LLMQuizBlueprint | None:
+    cleaned = (raw_text or "").strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE | re.DOTALL).strip()
+    if not cleaned.startswith("{"):
+        m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if m:
+            cleaned = m.group(0)
+    try:
+        data = json.loads(cleaned)
+        return _LLMQuizBlueprint.model_validate(data) if isinstance(data, dict) else None
+    except (ValueError, ValidationError):
+        return None
+
+
 def run_daily_quiz_agent(
     db: Session,
     user: User,
@@ -232,34 +302,103 @@ def run_daily_quiz_agent(
     quiz_type: str = "daily",
     question_count: int = 8,
     negative_marking: float = 0.0,
-    use_llm: bool = False,
+    use_llm: bool = True,
+    client_override: Any | None = None,
+    max_iterations: int | None = None,
+    max_tool_calls: int | None = None,
+    max_duration_seconds: float | None = None,
+    cancelled_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Generate a branch-specific or common MCQ quiz without repeating recent questions."""
+    llm_client.configure_langsmith_env()
+    profile_row = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
+    norm_branch = normalize_branch_code(branch_code or (profile_row.department if profile_row else None))
+
+    engine_res: GeminiEngineResult | None = None
+    blueprint: _LLMQuizBlueprint | None = None
+    mode = "structured_fallback"
+    fallback_reason: str | None = None
+    run_id: str | None = None
+
+    if use_llm and _can_invoke_gemini_quiz(client_override):
+        from app.agents.tools.registry import get_tools_for_agent
+
+        read_only_tools = [
+            t
+            for t in get_tools_for_agent("daily_quiz_agent", db=db, role=user.role)
+            if t.permission_level == "read_only"
+            and t.name not in {"get_daily_quiz_questions", "generate_branch_specific_questions"}
+        ]
+        exec_ctx = GeminiExecutionContext(
+            user_id=user.id,
+            role=user.role,
+            execution_id=f"quiz-{uuid.uuid4().hex[:12]}",
+            agent_name="daily_quiz_agent",
+            cancelled_check=cancelled_check,
+        )
+        run_id = exec_ctx.execution_id
+        prompt_parts = [
+            "Plan and calibrate a non-repetitive daily MCQ quiz for the authenticated student.",
+            f"Requested category: {category} | Difficulty: {difficulty} | Question count: {question_count}",
+        ]
+        if norm_branch:
+            prompt_parts.append(f"Branch context: {norm_branch}")
+        if subject:
+            prompt_parts.append(f"Requested subject filter: {subject}")
+        if topic:
+            prompt_parts.append(f"Requested topic filter: {topic}")
+        prompt_parts.append("Inspect skills, gaps, quiz history, and MCQ bank coverage before returning JSON.")
+
+        engine_res = run_gemini_function_calling(
+            system_instruction=_QUIZ_SYSTEM_INSTRUCTION,
+            user_prompt="\n".join(prompt_parts),
+            tools=read_only_tools,
+            context=exec_ctx,
+            max_iterations=max_iterations,
+            max_tool_calls=max_tool_calls,
+            max_duration_seconds=max_duration_seconds,
+            client_override=client_override,
+        )
+        if engine_res.ok:
+            blueprint = _parse_quiz_blueprint(engine_res.answer or "")
+            if blueprint is not None:
+                mode = engine_res.execution_mode
+            else:
+                fallback_reason = "unparseable_gemini_output"
+        else:
+            fallback_reason = engine_res.error_reason or engine_res.execution_mode
+    else:
+        fallback_reason = "llm_disabled" if not use_llm else "gemini_not_configured"
+
+    eff_subject_in = subject or (blueprint.selected_subject if blueprint else None)
+    eff_topic_in = topic or (blueprint.selected_topic if blueprint else None)
+    eff_diff = difficulty if difficulty in {"easy", "medium", "hard"} else "medium"
+
     profile_info = resolve_assessment_profile(
         db,
         student_ctx,
         override_branch=branch_code,
-        override_subject=subject,
-        override_topic=topic,
+        override_subject=eff_subject_in,
+        override_topic=eff_topic_in,
     )
 
-    if category == "common" or _is_common_topic_or_subject(subject, topic) or profile_info["effective_branch"] == "COMMON":
+    if category == "common" or _is_common_topic_or_subject(eff_subject_in, eff_topic_in) or profile_info["effective_branch"] == "COMMON":
         resolved_category = "common"
         eff_branch = "COMMON"
         resolved_subject = (
-            (subject or "").strip()
-            or (topic or "").strip()
+            (eff_subject_in or "").strip()
+            or (eff_topic_in or "").strip()
             or COMMON_QUIZ_SUBJECTS[0]
         )
     else:
         resolved_category = "branch"
         eff_branch = profile_info["effective_branch"]
         resolved_subject = (
-            (subject or "").strip()
+            (eff_subject_in or "").strip()
             or (profile_info["quiz_subjects"][0] if profile_info["quiz_subjects"] else COMMON_QUIZ_SUBJECTS[0])
         )
 
-    resolved_topic = (topic or "").strip() or (subject or "").strip() or resolved_subject
+    resolved_topic = (eff_topic_in or "").strip() or (eff_subject_in or "").strip() or resolved_subject
     today = date.today()
 
     q_specs = _pick_quiz_questions(
@@ -267,72 +406,55 @@ def run_daily_quiz_agent(
         user,
         category=resolved_category,
         branch_code=eff_branch,
-        subject=subject or (resolved_subject if topic is None else None),
+        subject=eff_subject_in or (resolved_subject if eff_topic_in is None else None),
         topic=resolved_topic,
-        difficulty=difficulty,
+        difficulty=eff_diff,
         count=question_count,
     )
-    mode = "structured_fallback"
-    run_id: str | None = None
 
-    if use_llm and len(q_specs) < question_count:
-        llm_out, llm_mode, run_id = invoke_structured_llm(
-            system_prompt=(
-                "You are the CareerPilot Daily Quiz Agent. Create unambiguous conceptual MCQs "
-                "with exactly 4 distinct options, 1 exact correct_answer inside options, and an accurate explanation."
-            ),
-            user_prompt=(
-                f"Category: {resolved_category} | Branch: {eff_branch} | Subject: {resolved_subject} | "
-                f"Topic: {resolved_topic} | Difficulty: {difficulty} | Needed: {question_count - len(q_specs)}"
-            ),
-            schema_model=_LLMQuizPayload,
-            run_name="daily_quiz_agent",
-            temperature=0.3,
-        )
-        if llm_out is not None and llm_out.questions:
-            mode = llm_mode
-            seen_texts = {q["question_text"].strip().lower() for q in q_specs}
-            for item in llm_out.questions:
-                item_dict = item.model_dump()
-                valid, _reason, ver_status = validate_generated_question_item(
-                    item_dict,
-                    kind="quiz",
-                    programming_required=profile_info["programming_required"],
-                    existing_prompts=seen_texts,
+    if blueprint and blueprint.supplemental_questions and len(q_specs) < question_count:
+        seen_texts = {q["question_text"].strip().lower() for q in q_specs}
+        for item in blueprint.supplemental_questions:
+            item_dict = item.model_dump()
+            valid, _reason, ver_status = validate_generated_question_item(
+                item_dict,
+                kind="quiz",
+                programming_required=profile_info["programming_required"],
+                existing_prompts=seen_texts,
+            )
+            if valid and ver_status == "verified":
+                opts = list(item.options)
+                random.shuffle(opts)
+                seen_texts.add(item.question_text.strip().lower())
+                q_specs.append(
+                    {
+                        "question_format": "mcq",
+                        "difficulty": eff_diff,
+                        "branch_code": eff_branch,
+                        "subject": item.subject or resolved_subject,
+                        "topic": item.topic or resolved_topic,
+                        "category": resolved_category,
+                        "question_text": item.question_text,
+                        "options": opts,
+                        "correct_answer": item.correct_answer,
+                        "explanation": item.explanation,
+                        "marks": 1.0,
+                        "negative_marks": float(negative_marking or 0.0),
+                        "question_source": "ai_generated",
+                        "verification_status": "verified",
+                    }
                 )
-                if valid and ver_status == "verified":
-                    opts = list(item.options)
-                    random.shuffle(opts)
-                    seen_texts.add(item.question_text.strip().lower())
-                    q_specs.append(
-                        {
-                            "question_format": "mcq",
-                            "difficulty": difficulty,
-                            "branch_code": eff_branch,
-                            "subject": item.subject or resolved_subject,
-                            "topic": item.topic or resolved_topic,
-                            "category": resolved_category,
-                            "question_text": item.question_text,
-                            "options": opts,
-                            "correct_answer": item.correct_answer,
-                            "explanation": item.explanation,
-                            "marks": 1.0,
-                            "negative_marks": float(negative_marking or 0.0),
-                            "question_source": "ai_generated",
-                            "verification_status": "verified",
-                        }
-                    )
-                if len(q_specs) >= question_count:
-                    break
+            if len(q_specs) >= question_count:
+                break
 
     cat_label = "Common Career Quiz" if resolved_category == "common" else f"{eff_branch} Quiz"
-    title = f"{cat_label}: {resolved_topic} ({difficulty.title()})"
+    title = f"{cat_label}: {resolved_topic} ({eff_diff.title()})"
 
     quiz = Quiz(
         user_id=user.id,
         title=title[:180],
         topic=resolved_topic[:160],
-        difficulty=difficulty,
+        difficulty=eff_diff,
         quiz_type=quiz_type,
         branch_code=eff_branch,
         subject=resolved_subject[:120],
@@ -350,7 +472,7 @@ def run_daily_quiz_agent(
             QuizQuestion(
                 quiz_id=quiz.id,
                 question_format=q.get("question_format", "mcq"),
-                difficulty=q.get("difficulty", difficulty),
+                difficulty=q.get("difficulty", eff_diff),
                 topic=q.get("topic", resolved_topic),
                 question_text=q["question_text"],
                 options_json=json.dumps(q.get("options", [])),
@@ -371,7 +493,44 @@ def run_daily_quiz_agent(
     db.commit()
     db.refresh(quiz)
     pkg = serialize_quiz_package(db, quiz, execution_mode=mode)
+    pkg["selection_rationale"] = (
+        blueprint.selection_rationale
+        if blueprint
+        else f"Selected {len(q_specs)} non-repeating MCQs for {resolved_topic} ({eff_branch})."
+    )
     pkg["langsmith_run_id"] = run_id
+    tool_trace_payload = [
+        {
+            "iteration": item.iteration,
+            "call_index": item.call_index,
+            "tool_name": item.tool_name,
+            "arguments": item.arguments,
+            "status": item.status,
+            "duration_ms": item.duration_ms,
+            "error_message": item.error_message,
+        }
+        for item in (engine_res.tool_trace if engine_res else [])
+    ]
+    pkg["agent_telemetry"] = {
+        "execution_mode": mode,
+        "engine_execution_mode": engine_res.execution_mode if engine_res else "deterministic_fallback",
+        "is_agentic": mode == "gemini_agentic",
+        "student_branch": eff_branch,
+        "model": engine_res.model if engine_res else None,
+        "iterations": engine_res.iterations if engine_res else 0,
+        "tool_calls_count": engine_res.tool_calls_count if engine_res else 0,
+        "tools_called": [item["tool_name"] for item in tool_trace_payload],
+        "tool_trace": tool_trace_payload,
+        "retry_count": engine_res.retry_count if engine_res else 0,
+        "duration_ms": engine_res.duration_ms if engine_res else 0,
+        "token_usage": engine_res.token_usage if engine_res else {},
+        "fallback_reason": fallback_reason,
+        "evidence_used": (
+            blueprint.evidence_used
+            if blueprint and blueprint.evidence_used
+            else ["student_profile", "quiz_bank"]
+        ),
+    }
     return pkg
 
 

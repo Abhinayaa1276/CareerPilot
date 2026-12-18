@@ -218,6 +218,8 @@ export function JobPreparationPanel({
   const [customFocus, setCustomFocus] = useState("");
   const [loadingPlan, setLoadingPlan] = useState(false);
   const [plan, setPlan] = useState(null);
+  const [pendingApproval, setPendingApproval] = useState(null);
+  const [confirmingDecision, setConfirmingDecision] = useState("");
 
   const loadPersonalizedRoles = useCallback(async () => {
     try {
@@ -282,8 +284,9 @@ export function JobPreparationPanel({
   const activeJob = activeJobDetail || activeJobSummary;
 
   const handlePrepare = async () => {
-    if (!activeJob || loadingPlan) return;
+    if (!activeJob || loadingPlan || confirmingDecision) return;
     setLoadingPlan(true);
+    setPendingApproval(null);
     onError("");
     try {
       const result = await module2Api.prepareJob({
@@ -291,12 +294,50 @@ export function JobPreparationPanel({
         custom_focus: customFocus.trim() || undefined,
       });
       setPlan(result);
-      onGoalUpdated?.(activeJob.title);
-      onNotify(`Job Preparation Agent generated readiness plan for ${activeJob.title}.`);
+      if (result.execution_mode === "approval_required" && result.pending_approval) {
+        setPendingApproval(result.pending_approval);
+        onNotify(
+          `Confirmation required before updating your saved career goal to ${
+            result.pending_approval?.proposed_arguments?.target_role || activeJob.title
+          }.`
+        );
+      } else {
+        if (result.agent_telemetry?.goal_updated) {
+          onGoalUpdated?.(result.job_role?.title || activeJob.title);
+        }
+        onNotify(`Job Preparation Agent generated readiness plan for ${activeJob.title}.`);
+      }
     } catch (err) {
       onError(err.message || "Failed to run Job Preparation Agent.");
     } finally {
       setLoadingPlan(false);
+    }
+  };
+
+  const handleApprovalDecision = async (decision) => {
+    if (!pendingApproval?.approval_token || confirmingDecision) return;
+    setConfirmingDecision(decision);
+    onError("");
+    try {
+      const outcome = await module2Api.confirmAgentApproval({
+        approval_token: pendingApproval.approval_token,
+        decision,
+      });
+      setPendingApproval(null);
+      if (outcome.approval_status === "completed" && outcome.result) {
+        setPlan(outcome.result);
+        const updatedRole = outcome.result.job_role?.title || activeJob?.title;
+        if (outcome.goal_updated && updatedRole) {
+          onGoalUpdated?.(updatedRole);
+        }
+        onNotify(`Career goal updated to ${updatedRole} and preparation plan resumed.`);
+      } else if (outcome.approval_status === "rejected") {
+        onNotify("Career goal update cancelled. Your existing target career was preserved.");
+      }
+    } catch (err) {
+      onError(err.message || "Failed to process approval confirmation.");
+    } finally {
+      setConfirmingDecision("");
     }
   };
 
@@ -482,6 +523,70 @@ export function JobPreparationPanel({
                   </p>
                   <p className="mt-1">{plan.student_readiness_note}</p>
                 </div>
+
+                {pendingApproval && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-4 space-y-3 text-sm">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold uppercase tracking-wide text-amber-800 flex items-center gap-1.5">
+                          <ShieldCheck className="h-4 w-4 text-amber-700" />
+                          {pendingApproval.action_label || "Confirm Career Goal Update"}
+                        </p>
+                        <p className="mt-1 text-xs text-amber-900">
+                          Review this single-use change before CareerPilot updates your saved profile goal.
+                        </p>
+                      </div>
+                      {pendingApproval.expires_at && (
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-white px-2 py-1 text-[11px] font-medium text-amber-800 border border-amber-200">
+                          <History className="h-3 w-3" />
+                          Expires {new Date(pendingApproval.expires_at).toLocaleTimeString()}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                      <div className="rounded-lg border border-amber-200/80 bg-white px-3 py-2">
+                        <span className="block font-semibold text-slate-500">Current Saved Goal</span>
+                        <span className="mt-0.5 block font-semibold text-navy-900">
+                          {pendingApproval.current_arguments?.target_role || "Not set"}
+                        </span>
+                      </div>
+                      <div className="rounded-lg border border-amber-200/80 bg-white px-3 py-2">
+                        <span className="block font-semibold text-slate-500">Proposed New Goal</span>
+                        <span className="mt-0.5 block font-semibold text-royal-700">
+                          {pendingApproval.proposed_arguments?.target_role || activeJob?.title}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={Boolean(confirmingDecision)}
+                        onClick={() => handleApprovalDecision("approve")}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-royal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-royal-700 disabled:opacity-60"
+                      >
+                        {confirmingDecision === "approve" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        )}
+                        Confirm Goal Update
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(confirmingDecision)}
+                        onClick={() => handleApprovalDecision("reject")}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                      >
+                        {confirmingDecision === "reject" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : null}
+                        Reject / Keep Current
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">

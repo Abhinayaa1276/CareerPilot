@@ -45,3 +45,4 @@ from app.models.career_recommendation import (
 )
 from app.models.settings_support import StudentSettings, SupportTicket
 from app.models.admin_audit import AdminAuditLog
+from app.models.agent_approval import AgentPendingApproval

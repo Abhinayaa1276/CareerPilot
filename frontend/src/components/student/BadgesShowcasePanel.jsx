@@ -1,49 +1,15 @@
 import React, { useMemo, useState } from "react";
-import {
-  Award,
-  BookOpen,
-  Bot,
-  CheckCircle2,
-  ClipboardCheck,
-  Code2,
-  Compass,
-  Crown,
-  Flame,
-  GraduationCap,
-  Layers,
-  Lock,
-  Map,
-  Medal,
-  Rocket,
-  Sparkles,
-  Star,
-  Target,
-  Trophy,
-  UserCheck,
-  Zap,
-} from "lucide-react";
+import { Award, CheckCircle2, Lock, X } from "lucide-react";
 import { SearchFilterInput } from "../SearchFilterInput";
 
-const ICON_MAP = {
-  rocket: Rocket,
-  user_check: UserCheck,
-  compass: Compass,
-  layers: Layers,
-  sparkles: Sparkles,
-  crown: Crown,
-  target: Target,
-  book_open: BookOpen,
-  graduation_cap: GraduationCap,
-  map: Map,
-  flame: Flame,
-  trophy: Trophy,
-  clipboard_check: ClipboardCheck,
-  medal: Medal,
-  zap: Zap,
-  star: Star,
-  code: Code2,
-  bot: Bot,
-};
+const SERIES_ORDER = [
+  "The Mastery Series",
+  "The Scholar Series",
+  "The Profile Series",
+  "The Legendary Series",
+  "Special Achievements",
+  "The Roadmap Series",
+];
 
 const TIER_STYLES = {
   bronze: {
@@ -64,16 +30,28 @@ const TIER_STYLES = {
   },
 };
 
+function getMedalSrc(badge) {
+  if (badge?.image_url) return badge.image_url;
+  if (badge?.icon) return `/assets/medals/${badge.icon}.png`;
+  return "/assets/medals/careerpilot_pioneer.png";
+}
+
 export function BadgesShowcasePanel({ showcase, loading, onRefresh }) {
   const [filter, setFilter] = useState("all"); // all | earned | locked
   const [categoryFilter, setCategoryFilter] = useState("All");
   const [badgeSearch, setBadgeSearch] = useState("");
+  const [selectedBadge, setSelectedBadge] = useState(null);
 
   const badges = showcase?.badges || [];
-  const categories = useMemo(
-    () => ["All", ...Array.from(new Set(badges.map((b) => b.category)))],
-    [badges]
-  );
+  const categories = useMemo(() => {
+    const present = Array.from(new Set(badges.map((b) => b.category)));
+    present.sort((a, b) => {
+      const ia = SERIES_ORDER.indexOf(a);
+      const ib = SERIES_ORDER.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+    return ["All", ...present];
+  }, [badges]);
 
   const visibleBadges = useMemo(() => {
     const q = badgeSearch.trim().toLowerCase();
@@ -113,7 +91,7 @@ export function BadgesShowcasePanel({ showcase, loading, onRefresh }) {
               Achievement Badges
             </p>
             <h2 className="mt-1 font-display text-2xl font-bold">
-              {showcase?.earned_count || 0} of {showcase?.total_count || 18} Badges Earned ({showcase?.completion_percent || 0}%)
+              {showcase?.earned_count || 0} of {showcase?.total_count || 33} Badges Earned ({showcase?.completion_percent || 0}%)
             </h2>
             <p className="mt-1 text-sm text-blue-100">
               Unlock Bronze, Silver, Gold, and Platinum badges automatically as you complete skills, roadmaps, coding problems, assessments, and quizzes.
@@ -133,7 +111,7 @@ export function BadgesShowcasePanel({ showcase, loading, onRefresh }) {
 
       {/* Filters */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {[
             { id: "all", label: `All (${badges.length})` },
             { id: "earned", label: `Unlocked (${showcase?.earned_count || 0})` },
@@ -170,7 +148,7 @@ export function BadgesShowcasePanel({ showcase, loading, onRefresh }) {
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
             className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-navy-900"
-            aria-label="Filter badges by category"
+            aria-label="Filter badges by series"
           >
             {categories.map((cat) => (
               <option key={cat} value={cat}>
@@ -187,34 +165,39 @@ export function BadgesShowcasePanel({ showcase, loading, onRefresh }) {
         </div>
       )}
 
-      {/* Badge Grid */}
+      {/* Badge Grid matching product card UI/UX with PDF Medal Artwork */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {visibleBadges.map((badge) => {
-          const IconComp = ICON_MAP[badge.icon] || Award;
           const tier = TIER_STYLES[badge.tier] || TIER_STYLES.bronze;
           const pct = Math.min(
             100,
             Math.round((badge.current_value / Math.max(badge.target_value, 1)) * 100)
           );
+          const medalSrc = getMedalSrc(badge);
 
           return (
-            <div
+            <button
+              type="button"
               key={badge.code}
-              className={`rounded-2xl border p-5 transition-all ${
+              onClick={() => setSelectedBadge(badge)}
+              className={`group text-left rounded-2xl border p-5 transition-all focus:outline-none focus:ring-2 focus:ring-royal-500 ${
                 badge.earned
                   ? "border-blue-100 bg-white shadow-soft hover:-translate-y-0.5"
-                  : "border-slate-200 bg-slate-50/70 opacity-90"
+                  : "border-slate-200 bg-slate-50/70 opacity-90 hover:border-slate-300"
               }`}
             >
               <div className="flex items-start justify-between gap-3">
-                <div
-                  className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${
-                    badge.earned
-                      ? `bg-gradient-to-br ${tier.ring} text-white shadow-sm`
-                      : "bg-slate-200 text-slate-500"
-                  }`}
-                >
-                  <IconComp className="h-6 w-6" />
+                <div className="relative flex h-16 w-16 shrink-0 items-center justify-center">
+                  <img
+                    src={medalSrc}
+                    alt={`${badge.title} achievement medal`}
+                    loading="lazy"
+                    className={`h-16 w-16 object-contain select-none transition-transform duration-200 group-hover:scale-105 ${
+                      badge.earned
+                        ? "drop-shadow-[0_4px_10px_rgba(245,158,11,0.35)]"
+                        : "opacity-45 grayscale-[70%] brightness-90"
+                    }`}
+                  />
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -250,18 +233,16 @@ export function BadgesShowcasePanel({ showcase, loading, onRefresh }) {
               </div>
 
               <div className="mt-4 pt-3 border-t border-slate-100 space-y-2">
-                <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
                   <span>{badge.criteria_text}</span>
-                  <span className="font-semibold text-navy-900">
+                  <span className="shrink-0 font-semibold text-navy-900">
                     {badge.current_value}/{badge.target_value}
                   </span>
                 </div>
                 <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all ${
-                      badge.earned
-                        ? `bg-gradient-to-r ${tier.ring}`
-                        : "bg-royal-400"
+                      badge.earned ? `bg-gradient-to-r ${tier.ring}` : "bg-royal-400"
                     }`}
                     style={{ width: `${pct}%` }}
                   />
@@ -272,10 +253,105 @@ export function BadgesShowcasePanel({ showcase, loading, onRefresh }) {
                   </p>
                 )}
               </div>
-            </div>
+            </button>
           );
         })}
       </div>
+
+      {/* Product-Consistent Detail Modal */}
+      {selectedBadge && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/50 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="badge-detail-title"
+          onClick={() => setSelectedBadge(null)}
+        >
+          <div
+            className="relative w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setSelectedBadge(null)}
+              className="absolute right-4 top-4 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-navy-900 transition-colors"
+              aria-label="Close badge details"
+            >
+              <X className="h-4 w-4" />
+            </button>
+
+            <div className="flex flex-col items-center text-center">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-royal-700">
+                {selectedBadge.category}
+              </p>
+
+              <div className="my-4 flex h-36 w-36 items-center justify-center">
+                <img
+                  src={getMedalSrc(selectedBadge)}
+                  alt={`${selectedBadge.title} medal preview`}
+                  className={`h-36 w-36 object-contain select-none ${
+                    selectedBadge.earned
+                      ? "drop-shadow-[0_8px_18px_rgba(245,158,11,0.38)]"
+                      : "opacity-45 grayscale-[70%] brightness-90"
+                  }`}
+                />
+              </div>
+
+              <h3 id="badge-detail-title" className="font-display text-xl font-bold text-navy-900">
+                {selectedBadge.title}
+              </h3>
+              <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+                {selectedBadge.description}
+              </p>
+
+              <div className="mt-5 w-full rounded-xl border border-slate-200 bg-slate-50 p-4 text-left space-y-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-500">Status</span>
+                  {selectedBadge.earned ? (
+                    <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Earned
+                      {selectedBadge.earned_at
+                        ? ` • ${new Date(selectedBadge.earned_at).toLocaleDateString()}`
+                        : ""}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 font-medium text-slate-600">
+                      <Lock className="h-3.5 w-3.5" />
+                      Locked
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-slate-600">
+                  <span className="font-semibold text-navy-900">Unlock Criteria: </span>
+                  {selectedBadge.criteria_text}
+                </div>
+                <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
+                  <span>Progress</span>
+                  <span className="font-semibold text-navy-900">
+                    {selectedBadge.current_value} / {selectedBadge.target_value}
+                  </span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-royal-500 to-cyan-500 transition-all"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(
+                          (selectedBadge.current_value /
+                            Math.max(selectedBadge.target_value, 1)) *
+                            100
+                        )
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

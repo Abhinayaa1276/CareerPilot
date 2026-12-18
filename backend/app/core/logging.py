@@ -4,11 +4,10 @@ from __future__ import annotations
 import logging
 import sys
 import time
+from typing import Any
 import uuid
 
-from fastapi import Request
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import settings
 
@@ -46,35 +45,55 @@ def configure_logging() -> logging.Logger:
 logger = logging.getLogger("careerpilot")
 
 
-class RequestLoggingMiddleware(BaseHTTPMiddleware):
-    """Attach a request ID and log method, path, status, and duration."""
+class RequestLoggingMiddleware:
+    """Pure ASGI middleware attaching a request ID without BaseHTTPMiddleware stream overhead."""
 
-    async def dispatch(self, request: Request, call_next) -> Response:
-        request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
-        request.state.request_id = request_id
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        raw_headers = dict(scope.get("headers") or [])
+        req_id_bytes = raw_headers.get(b"x-request-id")
+        request_id = req_id_bytes.decode("latin-1") if req_id_bytes else str(uuid.uuid4())
+        state: dict[str, Any] = scope.setdefault("state", {})
+        state["request_id"] = request_id
         start = time.perf_counter()
+        status_code = 500
+        method = scope.get("method", "GET")
+        path = scope.get("path", "")
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = int(message.get("status", 200))
+                headers = list(message.get("headers") or [])
+                headers.append((b"x-request-id", request_id.encode("latin-1")))
+                message = {**message, "headers": headers}
+            await send(message)
 
         try:
-            response = await call_next(request)
+            await self.app(scope, receive, send_wrapper)
         except Exception:
             duration_ms = round((time.perf_counter() - start) * 1000, 2)
             logger.exception(
                 "request_failed request_id=%s method=%s path=%s duration_ms=%s",
                 request_id,
-                request.method,
-                request.url.path,
+                method,
+                path,
                 duration_ms,
             )
             raise
 
         duration_ms = round((time.perf_counter() - start) * 1000, 2)
-        response.headers["X-Request-ID"] = request_id
         logger.info(
             "request_completed request_id=%s method=%s path=%s status=%s duration_ms=%s",
             request_id,
-            request.method,
-            request.url.path,
-            response.status_code,
+            method,
+            path,
+            status_code,
             duration_ms,
         )
-        return response

@@ -139,6 +139,11 @@ def chat_endpoint(
         conversation_title=res["conversation"].title,
         user_message=_serialize_message(res["user_message"]),
         assistant_message=_serialize_message(res["assistant_message"]),
+        status=res.get("status", "completed"),
+        orchestration_id=res.get("orchestration_id"),
+        selected_agents=res.get("selected_agents") or [],
+        pending_approval=res.get("pending_approval"),
+        missing_info=res.get("missing_info") or [],
     )
 
 
@@ -194,6 +199,11 @@ def regenerate_endpoint(
         conversation_id=res["conversation"].id,
         conversation_title=res["conversation"].title,
         assistant_message=_serialize_message(res["assistant_message"]),
+        status=res.get("status", "completed"),
+        orchestration_id=res.get("orchestration_id"),
+        selected_agents=res.get("selected_agents") or [],
+        pending_approval=res.get("pending_approval"),
+        missing_info=res.get("missing_info") or [],
     )
 
 

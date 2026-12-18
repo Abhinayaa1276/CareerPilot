@@ -34,6 +34,7 @@ from app.schemas.auth import (
     UserOut,
 )
 from app.schemas.settings_support import ChangePasswordIn
+from app.services.approval_service import cancel_user_pending_approvals
 from app.services.email_service import (
     is_smtp_configured,
     send_password_reset_confirmation_email,
@@ -298,4 +299,5 @@ def auth_logout(
     if jti and not db.query(RevokedToken).filter(RevokedToken.jti == jti).first():
         db.add(RevokedToken(jti=jti, user_id=user.id, expires_at=expires_at))
         db.commit()
+    cancel_user_pending_approvals(db, user.id, reason="User logged out")
     return {"message": "Successfully logged out"}

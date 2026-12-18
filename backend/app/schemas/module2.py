@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class OrchestrateRequest(BaseModel):
@@ -24,6 +24,7 @@ class OrchestrateRequest(BaseModel):
     target_skill: str | None = Field(default=None, max_length=160)
     target_exam: str | None = Field(default=None, max_length=160)
     difficulty: Literal["beginner", "intermediate", "advanced", "easy", "medium", "hard"] | None = None
+    require_approval: bool = False
 
 
 class AgentStepTrace(BaseModel):
@@ -37,12 +38,17 @@ class AgentStepTrace(BaseModel):
 class OrchestrateResponse(BaseModel):
     orchestration_id: str
     intent: str
+    status: str = "completed"
+    execution_mode: str = "structured_fallback"
     selected_agents: list[str]
     student_snapshot: dict[str, Any]
     guidance_summary: str
     recommended_next_actions: list[str]
     agent_outputs: dict[str, Any]
     execution_trace: list[AgentStepTrace]
+    pending_approval: dict[str, Any] | None = None
+    missing_info: list[str] = Field(default_factory=list)
+    telemetry: dict[str, Any] | None = None
     langsmith_enabled: bool
 
 
@@ -87,6 +93,17 @@ class JobPrepareRequest(BaseModel):
     job_title: str | None = Field(default=None, max_length=160)
     custom_focus: str | None = Field(default=None, max_length=500)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_client_approval_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            forbidden = {"approved_actions", "approval_user_id"} & set(data.keys())
+            if forbidden:
+                raise ValueError(
+                    "Client-supplied approval fields are not permitted; confirm via /api/agents/approvals/confirm."
+                )
+        return data
+
 
 class JobPreparationPlanOut(BaseModel):
     job_role: JobRoleOut
@@ -94,6 +111,35 @@ class JobPreparationPlanOut(BaseModel):
     preparation_plan: list[str]
     interview_checklist: list[str]
     execution_mode: str
+    langsmith_run_id: str | None = None
+    pending_approval: dict[str, Any] | None = None
+    agent_telemetry: dict[str, Any] | None = None
+
+
+class AgentApprovalConfirmRequest(BaseModel):
+    approval_token: str = Field(min_length=16, max_length=256)
+    decision: Literal["approve", "reject"]
+
+
+class AgentApprovalConfirmOut(BaseModel):
+    approval_status: Literal["completed", "rejected"]
+    execution_id: str
+    agent_name: str
+    goal_updated: bool = False
+    result: JobPreparationPlanOut | None = None
+
+
+class PendingApprovalSummaryOut(BaseModel):
+    id: int
+    execution_id: str
+    agent_name: str
+    tool_name: str
+    action_label: str
+    current_arguments: dict[str, Any]
+    proposed_arguments: dict[str, Any]
+    status: str
+    expires_at: str
+    created_at: str | None = None
 
 
 # --- Exam Preparation Agent ---
@@ -118,6 +164,7 @@ class ExamPrepareRequest(BaseModel):
     exam_name: str | None = Field(default=None, max_length=160)
     weak_subjects: list[str] = Field(default_factory=list)
     hours_per_day: int = Field(default=2, ge=1, le=12)
+    preparation_level: str | None = Field(default=None, max_length=40)
 
 
 class ExamPreparationPlanOut(BaseModel):
@@ -128,6 +175,8 @@ class ExamPreparationPlanOut(BaseModel):
     evaluation_guidance: str
     recommended_coding_questions: list[dict[str, Any]] = Field(default_factory=list)
     execution_mode: str
+    langsmith_run_id: str | None = None
+    agent_telemetry: dict[str, Any] | None = None
 
 
 # --- Skill Analysis Agent ---
@@ -159,12 +208,16 @@ class SkillAnalysisReportOut(BaseModel):
     readiness_percent: float
     ai_summary: str
     execution_mode: str
+    langsmith_run_id: str | None = None
+    agent_telemetry: dict[str, Any] | None = None
 
 
 # --- Skill Development Agent ---
 class SkillDevelopRequest(BaseModel):
     skill_name: str = Field(min_length=1, max_length=120)
     level: Literal["beginner", "intermediate", "advanced"] = "beginner"
+    hours_per_week: int | None = Field(default=None, ge=1, le=70)
+    target_role: str | None = Field(default=None, max_length=160)
 
 
 class SkillTopicModuleOut(BaseModel):
@@ -187,6 +240,9 @@ class SkillDevelopmentOut(BaseModel):
     completed_count: int
     total_count: int
     execution_mode: str
+    learning_strategy: dict[str, Any] | None = None
+    langsmith_run_id: str | None = None
+    agent_telemetry: dict[str, Any] | None = None
 
 
 # --- Roadmap Generation Agent ---
@@ -195,6 +251,8 @@ class RoadmapGenerateRequest(BaseModel):
     target: str | None = Field(default=None, max_length=160)
     start_date: date | None = None
     duration_weeks: int = Field(default=8, ge=1, le=24)
+    hours_per_week: int | None = Field(default=None, ge=1, le=70)
+    force_new: bool = False
 
 
 class RoadmapTaskOut(BaseModel):
@@ -239,6 +297,11 @@ class LearningRoadmapOut(BaseModel):
     completion_percent: float
     phases: list[RoadmapPhaseOut] = Field(default_factory=list)
     execution_mode: str = "structured_fallback"
+    roadmap_details: dict[str, Any] | None = None
+    langsmith_run_id: str | None = None
+    agent_telemetry: dict[str, Any] | None = None
+    draft_only: bool = False
+    pending_approval: dict[str, Any] | None = None
 
 
 class RoadmapTaskUpdateIn(BaseModel):
@@ -298,6 +361,9 @@ class AssessmentPackageOut(BaseModel):
     questions: list[AssessmentQuestionOut]
     recommended_coding_questions: list[dict[str, Any]] = Field(default_factory=list)
     execution_mode: str = "structured_fallback"
+    selection_rationale: str | None = None
+    langsmith_run_id: str | None = None
+    agent_telemetry: dict[str, Any] | None = None
 
 
 class AssessmentAnswerIn(BaseModel):
@@ -375,6 +441,9 @@ class QuizPackageOut(BaseModel):
     questions: list[QuizQuestionOut]
     recent_attempts: list[dict[str, Any]] = Field(default_factory=list)
     execution_mode: str = "structured_fallback"
+    selection_rationale: str | None = None
+    langsmith_run_id: str | None = None
+    agent_telemetry: dict[str, Any] | None = None
 
 
 class QuizAnswerIn(BaseModel):
@@ -433,3 +502,9 @@ class ProgressAnalyticsOut(BaseModel):
     roadmap_progress: list[dict[str, Any]]
     recommendations: list[str]
     execution_mode: str
+    delayed_milestones: list[dict[str, Any]] = Field(default_factory=list)
+    incomplete_activities: dict[str, Any] = Field(default_factory=dict)
+    performance_trends: dict[str, Any] = Field(default_factory=dict)
+    missing_data: list[str] = Field(default_factory=list)
+    langsmith_run_id: str | None = None
+    agent_telemetry: dict[str, Any] | None = None

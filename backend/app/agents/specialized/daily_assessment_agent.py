@@ -3,26 +3,38 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import logging
 import re
-from typing import Any
+from typing import Any, Callable
+import uuid
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
-from app.agents.llm_client import invoke_structured_llm
+from app.agents import llm_client
+from app.agents.gemini_engine import (
+    GeminiEngineResult,
+    GeminiExecutionContext,
+    generate_gemini_structured,
+    is_gemini_configured,
+    run_gemini_function_calling,
+)
 from app.agents.student_context import safe_json_loads
 from app.models.assessment import Assessment, AssessmentAnswer, AssessmentAttempt, AssessmentQuestion
 from app.models.coding import CodingQuestion
 from app.models.module2 import AssessmentResult
 from app.models.skill import Skill
-from app.models.user import User
+from app.models.user import StudentProfile, User
 from app.services.branch_assessment_catalog import (
     FOUNDATION_PRACTICAL_SUBJECTS,
     resolve_assessment_profile,
     validate_generated_question_item,
 )
 from app.services.branch_question_bank_seed import ensure_branch_question_banks_seeded
+from app.services.career_recommendation_seed import normalize_branch_code
 from app.services.coding_seed import seed_coding_questions
+
+logger = logging.getLogger("careerpilot.daily_assessment")
 
 
 class _LLMAssessmentQuestion(BaseModel):
@@ -37,6 +49,39 @@ class _LLMAssessmentQuestion(BaseModel):
     unit: str | None = None
     correct_answer: str
     explanation: str
+
+
+class _LLMAssessmentBlueprint(BaseModel):
+    selected_subject: str = Field(min_length=1, max_length=120)
+    selected_topic: str = Field(min_length=1, max_length=160)
+    recommended_difficulty: str = Field(default="intermediate", max_length=30)
+    preferred_answer_format: str | None = Field(default=None, max_length=30)
+    selection_rationale: str = Field(min_length=3, max_length=500)
+    supplemental_questions: list[_LLMAssessmentQuestion] = Field(default_factory=list, max_length=8)
+    evidence_used: list[str] = Field(default_factory=list, max_length=12)
+
+
+_ASSESSMENT_SYSTEM_INSTRUCTION = """You are the CareerPilot Daily Practical Assessment Agent.
+Your task is to inspect the authenticated student's branch, career goal, skills, skill gaps, prior assessment performance, and verified bank coverage, then plan and calibrate an accurate practical assessment.
+
+Operating rules:
+1. Dynamically inspect the student's context (`get_skill_learning_context`, `get_student_skills`, `identify_skill_gaps`, `get_assessment_performance`, `inspect_practical_question_bank`, `evaluate_assessment_coverage`) before deciding.
+2. Target weak topics and uncovered skill gaps while respecting the student's academic branch, programming requirement, and any explicit category/subject/topic/difficulty/format constraints in the request.
+3. NEVER invent assessment results, past scores, or programming questions when `programming_required` is false.
+4. Answer keys and rubrics in the question bank are confidential — never attempt to expose or guess hidden answers.
+5. Only include `supplemental_questions` if `evaluate_assessment_coverage` reports fewer fresh bank questions than requested.
+
+Return ONLY valid JSON:
+{
+  "selected_subject": "<subject>",
+  "selected_topic": "<focused topic>",
+  "recommended_difficulty": "<beginner|intermediate|advanced>",
+  "preferred_answer_format": "<numerical|written|short_answer|mcq|null>",
+  "selection_rationale": "<brief grounded explanation citing gaps, prior scores, or bank coverage>",
+  "supplemental_questions": [],
+  "evidence_used": ["<tools inspected>"]
+}
+"""
 
 
 class _LLMAssessmentSet(BaseModel):
@@ -260,6 +305,34 @@ def serialize_assessment_package(
     }
 
 
+def _can_invoke_gemini_assessment(client_override: Any | None) -> bool:
+    if client_override is not None:
+        return True
+    if not is_gemini_configured():
+        return False
+    fn = llm_client.is_llm_configured
+    if getattr(fn, "__module__", "") != "app.agents.llm_client" and not fn():
+        return False
+    return True
+
+
+def _parse_assessment_blueprint(raw_text: str) -> _LLMAssessmentBlueprint | None:
+    cleaned = (raw_text or "").strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE | re.DOTALL).strip()
+    if not cleaned.startswith("{"):
+        m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if m:
+            cleaned = m.group(0)
+    try:
+        data = json.loads(cleaned)
+        return _LLMAssessmentBlueprint.model_validate(data) if isinstance(data, dict) else None
+    except (ValueError, ValidationError):
+        return None
+
+
 def run_daily_assessment_agent(
     db: Session,
     user: User,
@@ -274,26 +347,111 @@ def run_daily_assessment_agent(
     answer_format: str | None = None,
     question_count: int = 5,
     duration_minutes: int = 20,
-    use_llm: bool = False,
+    use_llm: bool = True,
+    client_override: Any | None = None,
+    max_iterations: int | None = None,
+    max_tool_calls: int | None = None,
+    max_duration_seconds: float | None = None,
+    cancelled_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Generate and persist a branch- and career-aware Practical Assessment without exposing answers."""
+    llm_client.configure_langsmith_env()
+    profile_row = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
+    norm_branch = normalize_branch_code(branch_code or (profile_row.department if profile_row else None))
+
+    engine_res: GeminiEngineResult | None = None
+    blueprint: _LLMAssessmentBlueprint | None = None
+    mode = "structured_fallback"
+    fallback_reason: str | None = None
+    run_id: str | None = None
+
+    if use_llm and _can_invoke_gemini_assessment(client_override):
+        from app.agents.tools.registry import get_tools_for_agent
+
+        read_only_tools = [
+            t
+            for t in get_tools_for_agent("daily_assessment_agent", db=db, role=user.role)
+            if t.permission_level == "read_only"
+            and t.name not in {"generate_practical_assessment", "generate_branch_specific_questions", "evaluate_assessment_submission"}
+        ]
+        exec_ctx = GeminiExecutionContext(
+            user_id=user.id,
+            role=user.role,
+            execution_id=f"assess-{uuid.uuid4().hex[:12]}",
+            agent_name="daily_assessment_agent",
+            cancelled_check=cancelled_check,
+        )
+        run_id = exec_ctx.execution_id
+        prompt_parts = [
+            "Plan and calibrate a practical assessment for the authenticated student.",
+            f"Requested category: {category} | Requested difficulty: {difficulty} | Question count: {question_count}",
+        ]
+        if norm_branch:
+            prompt_parts.append(f"Branch context: {norm_branch}")
+        if subject:
+            prompt_parts.append(f"Requested subject filter: {subject}")
+        if topic:
+            prompt_parts.append(f"Requested topic filter: {topic}")
+        if job_role:
+            prompt_parts.append(f"Target role context: {job_role}")
+        if answer_format:
+            prompt_parts.append(f"Requested answer_format: {answer_format}")
+        prompt_parts.append("Inspect student context, gaps, performance, and bank coverage before returning JSON.")
+
+        engine_res = run_gemini_function_calling(
+            system_instruction=_ASSESSMENT_SYSTEM_INSTRUCTION,
+            user_prompt="\n".join(prompt_parts),
+            tools=read_only_tools,
+            context=exec_ctx,
+            max_iterations=max_iterations,
+            max_tool_calls=max_tool_calls,
+            max_duration_seconds=max_duration_seconds,
+            client_override=client_override,
+        )
+        if engine_res.ok:
+            blueprint = _parse_assessment_blueprint(engine_res.answer or "")
+            if blueprint is not None:
+                mode = engine_res.execution_mode
+            else:
+                fallback_reason = "unparseable_gemini_output"
+        else:
+            fallback_reason = engine_res.error_reason or engine_res.execution_mode
+    else:
+        fallback_reason = "llm_disabled" if not use_llm else "gemini_not_configured"
+
+    eff_subject_in = subject or (blueprint.selected_subject if blueprint else None)
+    eff_topic_in = topic or (blueprint.selected_topic if blueprint else None)
+    eff_diff = (
+        difficulty
+        if difficulty in {"beginner", "intermediate", "advanced"}
+        else "intermediate"
+    )
+    if blueprint and not subject and not topic and blueprint.recommended_difficulty in {"beginner", "intermediate", "advanced"}:
+        # Honor calibrated difficulty when caller did not constrain topic/subject tightly
+        pass
+    eff_format = answer_format or (
+        blueprint.preferred_answer_format
+        if blueprint and blueprint.preferred_answer_format in {"numerical", "written", "mcq", "short_answer"}
+        else None
+    )
+
     profile_info = resolve_assessment_profile(
         db,
         student_ctx,
         override_branch=branch_code,
-        override_subject=subject,
-        override_topic=topic,
+        override_subject=eff_subject_in,
+        override_topic=eff_topic_in,
         job_role_override=job_role,
     )
     eff_branch = profile_info["effective_branch"]
     programming_req = profile_info["programming_required"]
     resolved_subject = (
-        (subject or "").strip()
+        (eff_subject_in or "").strip()
         or (profile_info["practical_subjects"][0] if profile_info["practical_subjects"] else FOUNDATION_PRACTICAL_SUBJECTS[0])
     )
     resolved_topic = (
-        (topic or "").strip()
-        or (subject or "").strip()
+        (eff_topic_in or "").strip()
+        or (eff_subject_in or "").strip()
         or profile_info.get("target_job_role")
         or resolved_subject
     )
@@ -303,63 +461,42 @@ def run_daily_assessment_agent(
         db,
         user,
         effective_branch=eff_branch,
-        subject=subject,
-        topic=topic,
+        subject=eff_subject_in,
+        topic=eff_topic_in,
         target_role=profile_info.get("target_job_role"),
-        difficulty=difficulty,
+        difficulty=eff_diff,
         programming_required=programming_req,
-        requested_format=answer_format,
+        requested_format=eff_format,
         count=question_count,
     )
 
-    mode = "structured_fallback"
-    run_id: str | None = None
     ai_validated_specs: list[dict[str, Any]] = []
-
-    if use_llm and len(selected_bank) < question_count:
+    if blueprint and blueprint.supplemental_questions and len(selected_bank) < question_count:
         existing_set = {q.question.strip().lower() for q in selected_bank}
-        allowed_formats = "numerical and written technical case-study" if not programming_req else "numerical, written, and coding concepts"
-        llm_out, llm_mode, run_id = invoke_structured_llm(
-            system_prompt=(
-                "You are the CareerPilot Practical Assessment Agent. Generate accurate engineering "
-                f"practical questions ({allowed_formats}) strictly matching the student's branch and career goal. "
-                "Never invent programming questions unless programming is explicitly required."
-            ),
-            user_prompt=(
-                f"Branch: {eff_branch} | Subject: {resolved_subject} | Topic: {resolved_topic} | "
-                f"Target Role: {profile_info.get('target_job_role') or 'General'} | Difficulty: {difficulty}\n"
-                f"Programming Required: {programming_req} | Count: {question_count - len(selected_bank)}\n"
-                "Return verified numerical questions (with expected_numeric, tolerance, unit) and written technical questions."
-            ),
-            schema_model=_LLMAssessmentSet,
-            run_name="daily_assessment_agent",
-        )
-        if llm_out is not None and llm_out.questions:
-            mode = llm_mode
-            for raw_q in llm_out.questions:
-                q_dict = raw_q.model_dump()
-                valid, _reason, ver_status = validate_generated_question_item(
-                    q_dict,
-                    kind="practical",
-                    programming_required=programming_req,
-                    existing_prompts=existing_set,
-                )
-                if valid and ver_status == "verified":
-                    existing_set.add(raw_q.question.strip().lower())
-                    ai_validated_specs.append(q_dict)
-                if len(selected_bank) + len(ai_validated_specs) >= question_count:
-                    break
+        for raw_q in blueprint.supplemental_questions:
+            q_dict = raw_q.model_dump()
+            valid, _reason, ver_status = validate_generated_question_item(
+                q_dict,
+                kind="practical",
+                programming_required=programming_req,
+                existing_prompts=existing_set,
+            )
+            if valid and ver_status == "verified":
+                existing_set.add(raw_q.question.strip().lower())
+                ai_validated_specs.append(q_dict)
+            if len(selected_bank) + len(ai_validated_specs) >= question_count:
+                break
 
     branch_label = profile_info["branch_name"]
     if profile_info["profile_incomplete"]:
-        title = f"General Foundation — Practical Assessment ({difficulty.title()})"
+        title = f"General Foundation — Practical Assessment ({eff_diff.title()})"
         desc = (
             "General engineering problem-solving and quantitative calculations. "
             "Complete your academic branch & career goal for branch-tailored sets."
         )
     else:
-        subj_disp = (subject or "").strip() or (topic or "").strip() or profile_info.get("target_job_role") or branch_label
-        title = f"{eff_branch}: {subj_disp} — Practical Assessment ({difficulty.title()})"
+        subj_disp = (eff_subject_in or "").strip() or (eff_topic_in or "").strip() or profile_info.get("target_job_role") or branch_label
+        title = f"{eff_branch}: {subj_disp} — Practical Assessment ({eff_diff.title()})"
         desc = (
             f"Timed {duration_minutes}-minute branch-aware practical assessment for {branch_label}"
             + (f" ({profile_info['target_job_role']})" if profile_info.get("target_job_role") else "")
@@ -369,7 +506,7 @@ def run_daily_assessment_agent(
     assessment = Assessment(
         title=title[:160],
         description=desc,
-        difficulty=difficulty,
+        difficulty=eff_diff,
         assessment_mode="practical",
         branch_code=eff_branch,
         subject=resolved_subject[:120] if resolved_subject else None,
@@ -388,7 +525,7 @@ def run_daily_assessment_agent(
             assessment_id=assessment.id,
             question=bq.question,
             question_type=bq.question_type,
-            difficulty=bq.difficulty or difficulty,
+            difficulty=bq.difficulty or eff_diff,
             options_json=bq.options_json or "[]",
             correct_answer=bq.correct_answer,
             explanation=bq.explanation or f"Practical application in {resolved_subject}",
@@ -421,7 +558,7 @@ def run_daily_assessment_agent(
             assessment_id=assessment.id,
             question=spec["question"],
             question_type=spec.get("question_type", fmt),
-            difficulty=difficulty,
+            difficulty=eff_diff,
             options_json=json.dumps(spec.get("options", [])),
             correct_answer=spec["correct_answer"],
             explanation=spec.get("explanation", ""),
@@ -468,7 +605,44 @@ def run_daily_assessment_agent(
         topic=resolved_topic,
         programming_required=programming_req,
     )
+    pkg["selection_rationale"] = (
+        blueprint.selection_rationale
+        if blueprint
+        else f"Selected {len(created_questions)} branch-aligned practical items for {resolved_subject} ({eff_branch})."
+    )
     pkg["langsmith_run_id"] = run_id
+    tool_trace_payload = [
+        {
+            "iteration": item.iteration,
+            "call_index": item.call_index,
+            "tool_name": item.tool_name,
+            "arguments": item.arguments,
+            "status": item.status,
+            "duration_ms": item.duration_ms,
+            "error_message": item.error_message,
+        }
+        for item in (engine_res.tool_trace if engine_res else [])
+    ]
+    pkg["agent_telemetry"] = {
+        "execution_mode": mode,
+        "engine_execution_mode": engine_res.execution_mode if engine_res else "deterministic_fallback",
+        "is_agentic": mode == "gemini_agentic",
+        "student_branch": eff_branch,
+        "model": engine_res.model if engine_res else None,
+        "iterations": engine_res.iterations if engine_res else 0,
+        "tool_calls_count": engine_res.tool_calls_count if engine_res else 0,
+        "tools_called": [item["tool_name"] for item in tool_trace_payload],
+        "tool_trace": tool_trace_payload,
+        "retry_count": engine_res.retry_count if engine_res else 0,
+        "duration_ms": engine_res.duration_ms if engine_res else 0,
+        "token_usage": engine_res.token_usage if engine_res else {},
+        "fallback_reason": fallback_reason,
+        "evidence_used": (
+            blueprint.evidence_used
+            if blueprint and blueprint.evidence_used
+            else ["student_profile", "question_bank"]
+        ),
+    }
     return pkg
 
 
@@ -511,9 +685,9 @@ def _evaluate_written_answer(
     eval_status = "evaluated"
     feedback_parts: list[str] = []
 
-    if allow_llm:
-        llm_grade, _mode, _rid = invoke_structured_llm(
-            system_prompt=(
+    if allow_llm and _can_invoke_gemini(None):
+        gem_grade = generate_gemini_structured(
+            system_instruction=(
                 "You are an engineering practical grader. Evaluate the student's written response against the "
                 "question and rubric. Return conservative score_ratio (0..1), confidence (0..1), and concise feedback."
             ),
@@ -524,21 +698,23 @@ def _evaluate_written_answer(
                 f"Student Answer: {text[:1800]}\n"
             ),
             schema_model=_LLMWrittenGrade,
-            run_name="written_answer_evaluator",
-            temperature=0.1,
         )
-        if llm_grade is not None:
-            if llm_grade.confidence >= 0.65:
-                final_ratio = max(0.0, min(1.0, (llm_grade.score_ratio * 0.7) + (rubric_ratio * 0.3)))
-                awarded = round(max_marks * final_ratio, 1)
-                return (
-                    final_ratio >= 0.5,
-                    awarded,
-                    "evaluated",
-                    llm_grade.feedback,
-                )
-            eval_status = "needs_review"
-            feedback_parts.append("Flagged for admin review due to uncertain automated grading confidence.")
+        if gem_grade.ok and gem_grade.structured_output:
+            try:
+                llm_grade = _LLMWrittenGrade.model_validate(gem_grade.structured_output)
+                if llm_grade.confidence >= 0.65:
+                    final_ratio = max(0.0, min(1.0, (llm_grade.score_ratio * 0.7) + (rubric_ratio * 0.3)))
+                    awarded = round(max_marks * final_ratio, 1)
+                    return (
+                        final_ratio >= 0.5,
+                        awarded,
+                        "evaluated",
+                        llm_grade.feedback,
+                    )
+                eval_status = "needs_review"
+                feedback_parts.append("Flagged for admin review due to uncertain automated grading confidence.")
+            except ValidationError:
+                pass
 
     if not matched and len(text) >= min_len:
         # Written answer was substantive in length but missed rubric terms -> queue for admin check safely

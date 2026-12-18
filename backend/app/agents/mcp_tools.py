@@ -155,7 +155,6 @@ def call_mcp_tool(
 
     if tool_name == "get_student_profile_and_skills":
         result = {
-            "student_name": ctx.get("student_name"),
             "academic": ctx.get("academic"),
             "target_job_role": ctx.get("target_job_role"),
             "career_goal": ctx.get("career_goal"),

@@ -240,7 +240,7 @@ function BranchAwareSearchBar({
             </div>
           ) : (
             <ul className="max-h-72 overflow-y-auto divide-y divide-slate-100">
-              {results.slice(0, 20).map((entry, idx) => (
+              {results.map((entry, idx) => (
                 <li key={entry.key}>
                   <button
                     type="button"
@@ -312,8 +312,8 @@ export function SkillAnalysisPanel({
     try {
       const res = await module2Api.analyzeSkills({ target_role: resolved });
       setReport(res);
-      await onStatsRefresh?.();
       onNotify(`Skill Analysis Agent evaluated gaps for ${res.target_role}.`);
+      onStatsRefresh?.();
     } catch (err) {
       onError(err.message || "Failed to analyze skills.");
     } finally {

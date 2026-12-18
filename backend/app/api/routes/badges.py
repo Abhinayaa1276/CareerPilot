@@ -22,6 +22,7 @@ class BadgeItemOut(BaseModel):
     category: str
     tier: str
     icon: str
+    image_url: str
     criteria_text: str
     target_value: int
     current_value: int

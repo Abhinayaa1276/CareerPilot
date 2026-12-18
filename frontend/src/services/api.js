@@ -1,13 +1,62 @@
-const BACKEND_BASE_URL = (
-  import.meta.env.VITE_BACKEND_URL || "http://127.0.0.1:8000"
-).replace(/\/+$/, "");
+const EXPLICIT_BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || "").trim().replace(/\/+$/, "");
+const EXPLICIT_API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").trim().replace(/\/+$/, "");
+const BACKEND_BASE_URL = EXPLICIT_BACKEND_URL || "http://127.0.0.1:8000";
 
-const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || `${BACKEND_BASE_URL}/api/v1`
-).replace(/\/+$/, "");
+const API_BASE_URL = EXPLICIT_API_BASE_URL || `${BACKEND_BASE_URL}/api/v1`;
 
 const MODULE1_API_BASE = `${BACKEND_BASE_URL}/api`;
 const TOKEN_STORAGE_KEY = "careerpilot_access_token";
+
+function getFallbackBackendUrls(fullUrl) {
+  if (EXPLICIT_BACKEND_URL || EXPLICIT_API_BASE_URL) {
+    return [];
+  }
+  const candidates = [];
+  if (typeof window !== "undefined" && import.meta.env?.DEV) {
+    try {
+      const parsed = new URL(fullUrl);
+      if (parsed.hostname === "127.0.0.1" && parsed.port === "8000") {
+        // 1) Try same-origin Vite dev proxy (avoids localhost/127.0.0.1 CORS/IPv6 quirks)
+        candidates.push(`${window.location.origin}${parsed.pathname}${parsed.search}`);
+        // 2) Try localhost:8000 if backend bound specifically to localhost
+        candidates.push(`http://localhost:8000${parsed.pathname}${parsed.search}`);
+      }
+    } catch {
+      // Ignore URL parse issues
+    }
+  }
+  return candidates;
+}
+
+async function fetchWithFallback(fullUrl, fetchOpts) {
+  const urlsToTry = [fullUrl, ...getFallbackBackendUrls(fullUrl)];
+  let lastErr = null;
+  for (let i = 0; i < urlsToTry.length; i += 1) {
+    try {
+      return await fetch(urlsToTry[i], fetchOpts);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  // Check whether the backend health probe is alive (indicates a long-request drop or CORS/proxy error vs offline server)
+  for (const healthUrl of [`${BACKEND_BASE_URL}/health`, "/health"]) {
+    try {
+      const healthResp = await fetch(healthUrl, { method: "GET" });
+      if (healthResp.ok) {
+        throw new Error(
+          "The request to the CareerPilot backend was interrupted before finishing. Please try again."
+        );
+      }
+    } catch (probeErr) {
+      if (probeErr instanceof Error && probeErr.message.includes("interrupted")) {
+        throw probeErr;
+      }
+    }
+  }
+  throw new Error(
+    "Unable to reach the CareerPilot backend API. Please verify the server is running."
+  );
+}
 
 export function getStoredToken() {
   return (
@@ -65,18 +114,11 @@ async function requestUrl(fullUrl, { method = "GET", body, params, token, includ
     headers["Content-Type"] = "application/json";
   }
 
-  let response;
-  try {
-    response = await fetch(url.toString(), {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-  } catch {
-    throw new Error(
-      "Unable to reach the CareerPilot backend API. Please verify the server is running."
-    );
-  }
+  const response = await fetchWithFallback(url.toString(), {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
 
   const contentType = response.headers.get("content-type") || "";
   const data = contentType.includes("application/json")
@@ -187,6 +229,9 @@ export const module2Api = {
     requestApi("/job-preparation/resources", { params }),
   prepareJob: (payload) =>
     requestApi("/jobs/prepare", { method: "POST", body: payload }),
+  getPendingApprovals: () => requestApi("/agents/approvals/pending"),
+  confirmAgentApproval: (payload) =>
+    requestApi("/agents/approvals/confirm", { method: "POST", body: payload }),
   listExams: () => requestApi("/exams"),
   getExamPrepOverview: (params = {}) =>
     requestApi("/exam-preparation/exams", { params }),

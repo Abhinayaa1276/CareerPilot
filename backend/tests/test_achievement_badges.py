@@ -1,8 +1,11 @@
-"""Tests for the 18 Achievement Badges catalog, real-activity evaluation, and persistence."""
+"""Tests for the 33 Achievement Badges catalog, PNG medal assets, real-activity evaluation, and persistence."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from pathlib import Path
+
 from app.core.database import SessionLocal
-from app.models.coding import CodeSubmission, CodingQuestion
+from app.models.coding import CodeSubmission
 from app.models.module2 import QuizQuestion
 from app.models.user import User
 
@@ -32,18 +35,34 @@ def test_badges_catalog_count_and_progressive_unlocking(client, monkeypatch):
 
     user_id, headers = _verified_student(client)
 
-    # Initial state: 18 total badges exist; only careerpilot_pioneer is unlocked
+    # Initial state: 33 PDF medals exist across all 6 series; every asset exists on disk
     initial = client.get("/api/badges/mine", headers=headers)
     assert initial.status_code == 200
     d0 = initial.json()
-    assert d0["total_count"] == 18
+    assert d0["total_count"] == 33
     assert d0["earned_count"] == 1
     assert "careerpilot_pioneer" in d0["newly_unlocked"]
     by_code0 = {b["code"]: b for b in d0["badges"]}
     assert by_code0["careerpilot_pioneer"]["earned"] is True
     assert by_code0["profile_architect"]["earned"] is False
 
-    # Complete profile -> unlocks profile_architect & career_goal_setter
+    expected_series = {
+        "The Mastery Series",
+        "The Scholar Series",
+        "The Profile Series",
+        "The Legendary Series",
+        "Special Achievements",
+        "The Roadmap Series",
+    }
+    assert {b["category"] for b in d0["badges"]} == expected_series
+
+    repo_root = Path(__file__).resolve().parents[2]
+    public_dir = repo_root / "frontend" / "public"
+    for b in d0["badges"]:
+        assert b["image_url"].startswith("/assets/medals/")
+        assert (public_dir / b["image_url"].lstrip("/")).is_file(), f"Missing medal PNG for {b['code']}"
+
+    # Complete profile -> unlocks profile_starter, profile_architect & career_goal_setter
     client.put(
         "/api/student/profile",
         headers=headers,
@@ -95,8 +114,6 @@ def test_badges_catalog_count_and_progressive_unlocking(client, monkeypatch):
     # Record a passing coding submission to verify code_solver badge
     coding_qs = client.get("/api/coding/questions", headers=headers).json()
     with SessionLocal() as db:
-        from datetime import datetime, timezone
-
         db.add(
             CodeSubmission(
                 user_id=user_id,
@@ -121,6 +138,7 @@ def test_badges_catalog_count_and_progressive_unlocking(client, monkeypatch):
     by_code1 = {b["code"]: b for b in d1["badges"]}
     for expected_unlocked in (
         "careerpilot_pioneer",
+        "profile_starter",
         "profile_architect",
         "career_goal_setter",
         "skill_explorer",
@@ -132,11 +150,18 @@ def test_badges_catalog_count_and_progressive_unlocking(client, monkeypatch):
         "quiz_ace",
         "code_solver",
         "ai_navigator",
+        "all_round_achiever",
     ):
         assert by_code1[expected_unlocked]["earned"] is True, f"Expected {expected_unlocked} to be earned"
 
-    assert d1["earned_count"] >= 12
+    assert d1["earned_count"] >= 14
     # Idempotent re-fetch should not report newly_unlocked duplicates
     again = client.get("/api/badges/mine", headers=headers).json()
     assert again["newly_unlocked"] == []
     assert again["earned_count"] == d1["earned_count"]
+
+    # Another student stays isolated with only careerpilot_pioneer earned
+    _, other_headers = _verified_student(client, email="other_badges@example.com")
+    other = client.get("/api/badges/mine", headers=other_headers).json()
+    assert other["total_count"] == 33
+    assert other["earned_count"] == 1

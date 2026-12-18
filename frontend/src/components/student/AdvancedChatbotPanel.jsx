@@ -14,7 +14,7 @@ import {
   Trash2,
   User,
 } from "lucide-react";
-import { chatbotApi } from "../../services/api";
+import { chatbotApi, module2Api } from "../../services/api";
 import { SearchFilterInput } from "../SearchFilterInput";
 
 const CHAT_MODES = [
@@ -223,6 +223,9 @@ export function AdvancedChatbotPanel({ studentName }) {
   const [error, setError] = useState("");
   const [lastFailedText, setLastFailedText] = useState("");
   const [copiedId, setCopiedId] = useState(null);
+  const [pendingApproval, setPendingApproval] = useState(null);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const [turnStatusNote, setTurnStatusNote] = useState("");
 
   const [historySearch, setHistorySearch] = useState("");
   const bottomRef = useRef(null);
@@ -271,6 +274,8 @@ export function AdvancedChatbotPanel({ studentName }) {
     setError("");
     setLastFailedText("");
     setStreamingText("");
+    setPendingApproval(null);
+    setTurnStatusNote("");
   };
 
   const handleDeleteConversation = async (convId, event) => {
@@ -299,6 +304,8 @@ export function AdvancedChatbotPanel({ studentName }) {
     setLastFailedText("");
     setSending(true);
     setStreamingText("");
+    setPendingApproval(null);
+    setTurnStatusNote("");
 
     const tempUserId = `temp-user-${Date.now()}`;
     setMessages((prev) => [
@@ -322,6 +329,10 @@ export function AdvancedChatbotPanel({ studentName }) {
       );
 
       setStreamingText("");
+      setPendingApproval(doneEvent?.pending_approval || null);
+      if (doneEvent?.status && doneEvent.status !== "completed" && doneEvent.status !== "guardrail") {
+        setTurnStatusNote(`Execution status: ${doneEvent.status}`);
+      }
       if (doneEvent?.conversation_id) {
         await refreshConversations();
         await loadConversation(doneEvent.conversation_id);
@@ -343,7 +354,8 @@ export function AdvancedChatbotPanel({ studentName }) {
     setSending(true);
     setError("");
     try {
-      await chatbotApi.regenerate({ conversation_id: activeConvId, mode });
+      const regenRes = await chatbotApi.regenerate({ conversation_id: activeConvId, mode });
+      setPendingApproval(regenRes?.pending_approval || null);
       await loadConversation(activeConvId);
       await refreshConversations();
     } catch (err) {
@@ -373,6 +385,30 @@ export function AdvancedChatbotPanel({ studentName }) {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       handleSend();
+    }
+  };
+
+  const handleApprovalDecision = async (decision) => {
+    if (!pendingApproval) return;
+    if (!pendingApproval.approval_token) {
+      setPendingApproval(null);
+      return;
+    }
+    setApprovalBusy(true);
+    setError("");
+    try {
+      const res = await module2Api.confirmAgentApproval({
+        approval_token: pendingApproval.approval_token,
+        decision,
+      });
+      setPendingApproval(null);
+      setTurnStatusNote(
+        res?.message || (decision === "approve" ? "Action confirmed and applied." : "Pending action cancelled.")
+      );
+    } catch (err) {
+      setError(err.message || "Unable to submit approval decision.");
+    } finally {
+      setApprovalBusy(false);
     }
   };
 
@@ -656,6 +692,53 @@ export function AdvancedChatbotPanel({ studentName }) {
               )}
             </>
           )}
+          {pendingApproval && (
+            <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 space-y-2 shadow-sm">
+              <p className="text-xs font-bold uppercase tracking-wide text-amber-800">
+                Confirmation Required ({pendingApproval.action_name || "Profile Action"})
+              </p>
+              <p className="text-xs text-amber-900">
+                {pendingApproval.proposed_summary || "Confirm this CareerPilot action before applying changes."}
+              </p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                {pendingApproval.approval_token ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={approvalBusy}
+                      onClick={() => handleApprovalDecision("approve")}
+                      className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+                    >
+                      {approvalBusy ? "Processing..." : "Confirm Change"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={approvalBusy}
+                      onClick={() => handleApprovalDecision("reject")}
+                      className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setPendingApproval(null)}
+                    className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-800"
+                  >
+                    Dismiss
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {turnStatusNote && (
+            <div className="rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5 text-[11px] font-medium text-slate-700">
+              {turnStatusNote}
+            </div>
+          )}
+
           <div ref={bottomRef} />
         </div>
 

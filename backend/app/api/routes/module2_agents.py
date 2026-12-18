@@ -19,6 +19,14 @@ from app.agents.specialized.skill_development_agent import run_skill_development
 from app.agents.student_context import ensure_catalog_seeded, load_student_context, safe_json_loads
 from app.core.config import settings
 from app.core.database import get_db
+from app.services.approval_service import (
+    ApprovalConflictError,
+    ApprovalForbiddenError,
+    ApprovalGoneError,
+    ApprovalNotFoundError,
+    confirm_agent_approval,
+    list_pending_approvals_for_user,
+)
 from app.services.personalization_search_service import (
     get_personalized_exams_overview,
     list_personalized_resources,
@@ -34,6 +42,8 @@ from app.models.module2 import (
 from app.models.skill import Skill
 from app.models.user import User
 from app.schemas.module2 import (
+    AgentApprovalConfirmOut,
+    AgentApprovalConfirmRequest,
     AgentStatusOut,
     ExamCatalogOut,
     ExamPreparationPlanOut,
@@ -45,6 +55,7 @@ from app.schemas.module2 import (
     MCPCallResponse,
     OrchestrateRequest,
     OrchestrateResponse,
+    PendingApprovalSummaryOut,
     SkillAnalysisReportOut,
     SkillAnalyzeRequest,
     SkillDevelopmentOut,
@@ -64,22 +75,25 @@ def _log_single_agent_call(
     input_summary: str,
 ) -> None:
     latency_ms = int((time.perf_counter() - started_at) * 1000)
-    db.add(
-        AgentExecutionLog(
-            user_id=user_id,
-            orchestration_id=f"direct-{agent_name}",
-            agent_name=agent_name,
-            intent=intent,
-            selected_agents_json=json.dumps([agent_name]),
-            execution_mode=result.get("execution_mode", "structured_fallback"),
-            status="completed",
-            latency_ms=latency_ms,
-            input_summary=input_summary[:300],
-            output_summary=f"Completed {intent}",
-            langsmith_run_id=result.get("langsmith_run_id"),
+    try:
+        db.add(
+            AgentExecutionLog(
+                user_id=user_id,
+                orchestration_id=f"direct-{agent_name}",
+                agent_name=agent_name,
+                intent=intent,
+                selected_agents_json=json.dumps([agent_name]),
+                execution_mode=result.get("execution_mode", "structured_fallback"),
+                status="completed",
+                latency_ms=latency_ms,
+                input_summary=input_summary[:300],
+                output_summary=f"Completed {intent}",
+                langsmith_run_id=result.get("langsmith_run_id"),
+            )
         )
-    )
-    db.commit()
+        db.commit()
+    except Exception:
+        db.rollback()
 
 
 # --- Orchestration ---
@@ -98,6 +112,7 @@ def orchestrate_agents(
         target_skill=data.target_skill,
         target_exam=data.target_exam,
         difficulty=data.difficulty,
+        require_approval=data.require_approval,
     )
 
 
@@ -220,6 +235,60 @@ def prepare_for_job(
         data.job_title or str(data.job_role_id or ctx.get("target_job_role")),
     )
     return res
+
+
+@router.get(
+    "/agents/approvals/pending",
+    response_model=list[PendingApprovalSummaryOut],
+    tags=["Module 2 Orchestration"],
+)
+def get_pending_agent_approvals(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return active non-expired pending approvals for the authenticated student (without secrets)."""
+    return list_pending_approvals_for_user(db, user)
+
+
+@router.post(
+    "/agents/approvals/confirm",
+    response_model=AgentApprovalConfirmOut,
+    tags=["Module 2 Orchestration"],
+)
+def confirm_pending_agent_approval(
+    data: AgentApprovalConfirmRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Confirm or reject a server-issued single-use agent approval token and resume LangGraph."""
+    started = time.perf_counter()
+    try:
+        outcome = confirm_agent_approval(
+            db,
+            user,
+            approval_token=data.approval_token,
+            decision=data.decision,
+        )
+    except ApprovalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ApprovalForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ApprovalGoneError as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
+    except ApprovalConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    if outcome.get("result"):
+        _log_single_agent_call(
+            db,
+            user.id,
+            outcome["agent_name"],
+            "job_preparation_approval_resume",
+            outcome["result"],
+            started,
+            f"approval_resume:{outcome['execution_id']}",
+        )
+    return outcome
 
 
 # --- Exams (Agent 2) ---
@@ -358,6 +427,7 @@ def prepare_for_exam(
         exam_name=data.exam_name,
         weak_subjects=data.weak_subjects,
         hours_per_day=data.hours_per_day,
+        preparation_level=data.preparation_level,
     )
     _log_single_agent_call(
         db,
@@ -430,6 +500,8 @@ def develop_student_skill(
         ctx,
         skill_name=data.skill_name,
         level=data.level,
+        hours_per_week=data.hours_per_week,
+        target_role=data.target_role,
     )
     _log_single_agent_call(
         db,
@@ -498,7 +570,6 @@ def get_skill_development_overview(
         db.query(SkillDevelopmentModule)
         .filter(SkillDevelopmentModule.user_id == user.id)
         .order_by(SkillDevelopmentModule.id.desc())
-        .limit(30)
         .all()
     )
     return {

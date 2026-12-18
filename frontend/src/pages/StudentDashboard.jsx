@@ -772,7 +772,7 @@ export function StudentDashboard({ navigate }) {
                     <div>
                       <h3 className="font-display text-base font-bold text-navy-900 flex items-center gap-2">
                         <Award className="h-5 w-5 text-amber-500" />
-                        Achievement Badges ({badgeShowcase?.earned_count || 0}/{badgeShowcase?.total_count || 18} Unlocked)
+                        Achievement Badges ({badgeShowcase?.earned_count || 0}/{badgeShowcase?.total_count || 33} Unlocked)
                       </h3>
                       <div className="mt-2.5 flex flex-wrap gap-2">
                         {(badgeShowcase?.badges || [])
@@ -783,7 +783,11 @@ export function StudentDashboard({ navigate }) {
                               key={b.code}
                               className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900"
                             >
-                              <Award className="h-3.5 w-3.5 text-amber-600" />
+                              <img
+                                src={b.image_url || `/assets/medals/${b.icon}.png`}
+                                alt=""
+                                className="h-4 w-4 object-contain"
+                              />
                               {b.title}
                             </span>
                           ))}
@@ -794,7 +798,7 @@ export function StudentDashboard({ navigate }) {
                       onClick={() => setActiveTab("badges")}
                       className="shrink-0 rounded-xl border border-royal-200 bg-royal-50 px-4 py-2 text-xs font-semibold text-royal-700 hover:bg-royal-100"
                     >
-                      View All {badgeShowcase?.total_count || 18} Badges →
+                      View All {badgeShowcase?.total_count || 33} Badges →
                     </button>
                   </div>
 

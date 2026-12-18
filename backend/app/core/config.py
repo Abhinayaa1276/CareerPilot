@@ -112,8 +112,20 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = "http://localhost:3000,http://localhost:5173"
 
     OPENAI_API_KEY: str | None = None
+    GEMINI_API_KEY: str | None = None
+    GEMINI_MODEL: str | None = None
     LLM_MODEL: str = "gpt-4o-mini"
     LLM_BASE_URL: str | None = None
+
+    AGENT_MAX_ITERATIONS: int = Field(default=25, ge=1, le=100)
+    AGENT_MAX_TOOL_CALLS: int = Field(default=60, ge=1, le=250)
+    AGENT_EXECUTION_TIMEOUT_SECONDS: float = Field(default=180.0, ge=2.0, le=600.0)
+    AGENT_REQUEST_TIMEOUT_SECONDS: float = Field(default=60.0, ge=2.0, le=180.0)
+    AGENT_MAX_OUTPUT_TOKENS: int = Field(default=4096, ge=128, le=8192)
+    AGENT_API_RETRY_LIMIT: int = Field(default=2, ge=0, le=5)
+    AGENT_APPROVAL_TTL_MINUTES: int = Field(default=15, ge=1, le=120)
+    AGENT_APPROVAL_LEASE_SECONDS: int = Field(default=60, ge=5, le=600)
+    LANGGRAPH_CHECKPOINT_DB_PATH: str | None = None
 
     LANGSMITH_TRACING: bool = False
     LANGSMITH_API_KEY: str | None = None
@@ -164,6 +176,35 @@ class Settings(BaseSettings):
     @property
     def frontend_origin(self) -> str:
         return (self.FRONTEND_URL or self.FRONTEND_BASE_URL).strip().rstrip("/")
+
+    @property
+    def effective_gemini_api_key(self) -> str | None:
+        """Prefer GEMINI_API_KEY; fall back temporarily to OPENAI_API_KEY for backward compatibility."""
+        key = (self.GEMINI_API_KEY or "").strip() or (self.OPENAI_API_KEY or "").strip()
+        return key or None
+
+    @property
+    def effective_gemini_model(self) -> str:
+        """Select configured Gemini model ID without breaking existing LLM_MODEL settings."""
+        explicit = (self.GEMINI_MODEL or "").strip()
+        if explicit:
+            return explicit
+        legacy = (self.LLM_MODEL or "").strip()
+        if legacy and "gemini" in legacy.lower():
+            return legacy
+        return "gemini-2.5-flash"
+
+    @property
+    def effective_checkpoint_db_path(self) -> str:
+        """Return isolated SQLite path for LangGraph checkpoints alongside the active DB."""
+        explicit = (self.LANGGRAPH_CHECKPOINT_DB_PATH or "").strip()
+        if explicit:
+            return explicit
+        url = self.normalized_database_url
+        if url.startswith("sqlite:///") and ":memory:" not in url:
+            db_file = Path(url[len("sqlite:///"):])
+            return str(db_file.with_name(f"{db_file.stem}_checkpoints.db"))
+        return str(BACKEND_DIR / "careerpilot_checkpoints.db")
 
 
 settings = Settings()

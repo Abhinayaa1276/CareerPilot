@@ -155,7 +155,7 @@ def build_chatbot_student_context(db: Session, user: User) -> dict[str, Any]:
 def format_context_for_prompt(ctx: dict[str, Any]) -> str:
     """Format strictly non-secret authenticated student profile details for LLM system instructions."""
     lines = [
-        f"- Authenticated Student Name: {ctx.get('student_name')}",
+        "- Student Scope: Authenticated CareerPilot student (identity isolated server-side)",
         f"- Target Job Role: {ctx.get('target_job_role') or 'Not specified'}",
         f"- Career Goal: {ctx.get('career_goal') or 'Not specified'}",
     ]
